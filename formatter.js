@@ -36,10 +36,11 @@ export function formatText(input, userOpts = {}) {
     text = text
         .replace(/^([ \t]*)(```|~~~)[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*$/gm, (m) => protect(m))
         .replace(/<!--[\s\S]*?-->/g, (m) => protect(m))
-        .replace(/<([A-Za-z][\w:-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, (m) => protect(m))
-        .replace(/<\/?[A-Za-z][^<>]*>/g, (m) => protect(m))
-        .replace(/`[^`\n]+`/g, (m) => protect(m))
         .replace(/\{\{[\s\S]*?\}\}/g, (m) => protect(m));
+    text = protectHtml(text, protect);
+    text = text
+        .replace(/<\/?[A-Za-z][^<>]*>/g, (m) => protect(m))
+        .replace(/`[^`\n]+`/g, (m) => protect(m));
 
     const isBlockToken = (line) => {
         TOKEN_RE.lastIndex = 0;
@@ -107,6 +108,50 @@ export function formatText(input, userOpts = {}) {
         out = out.replace(TOKEN_RE, (_, n) => store[Number(n)]);
     }
     return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const VOID_TAGS = new Set(['br', 'img', 'hr', 'input', 'meta', 'link', 'source', 'wbr', 'area', 'base', 'col', 'embed', 'track', 'param']);
+const BLOCK_TAGS = new Set(['div', 'details', 'table', 'section', 'article', 'aside', 'body', 'html', 'head', 'style', 'script', 'ul', 'ol', 'dl', 'pre', 'blockquote', 'form', 'fieldset', 'header', 'footer', 'main', 'nav', 'figure', 'svg', 'center', 'thead', 'tbody', 'tr']);
+
+// Protect every outermost HTML element (nesting-aware). An unclosed block tag protects to the end.
+function protectHtml(text, protect) {
+    const tagRe = /<(\/?)([A-Za-z][\w:-]*)\b[^<>]*?(\/?)>/g;
+    const stack = [];
+    const spans = [];
+    let m;
+    while ((m = tagRe.exec(text))) {
+        const [, closing, rawName, selfClose] = m;
+        const name = rawName.toLowerCase();
+        if (VOID_TAGS.has(name) || selfClose) continue;
+        if (!closing) {
+            stack.push({ name, start: m.index });
+            if (name === 'style' || name === 'script') {
+                // skip raw content
+                const end = text.toLowerCase().indexOf(`</${name}`, tagRe.lastIndex);
+                if (end >= 0) tagRe.lastIndex = end;
+            }
+            continue;
+        }
+        const idx = stack.map((t) => t.name).lastIndexOf(name);
+        if (idx < 0) continue; // stray close tag
+        const opener = stack[idx];
+        stack.length = idx;
+        if (idx === 0) spans.push([opener.start, tagRe.lastIndex]);
+    }
+    const firstBlock = stack.find((t) => BLOCK_TAGS.has(t.name));
+    if (firstBlock) {
+        // drop spans inside the unclosed block, then protect it to the end
+        while (spans.length && spans[spans.length - 1][1] > firstBlock.start) spans.pop();
+        spans.push([firstBlock.start, text.length]);
+    }
+    let out = '';
+    let pos = 0;
+    for (const [a, b] of spans) {
+        if (a < pos) continue;
+        out += text.slice(pos, a) + protect(text.slice(a, b));
+        pos = b;
+    }
+    return out + text.slice(pos);
 }
 
 function stronger(a, b) {
