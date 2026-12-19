@@ -1,7 +1,10 @@
 import { formatText, explainUnchanged, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
 
+let getStringHash = null;
+import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
+
 const MODULE = 'parabreak';
-const VERSION = '1.0.5';
+const VERSION = '1.0.6';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -41,13 +44,24 @@ function formatOptions() {
 
 // ---------- message operations ----------
 
+const OFF = `${MODULE}_off`; // set when the user undid this message: leave it alone
+
 function eligible(msg) {
     if (!msg || msg.is_system || typeof msg.mes !== 'string') return false;
+    if (msg.extra?.[OFF]) return false;
     if (msg.is_user && !settings().applyUser) return false;
     return true;
 }
 
 function writeMessage(id, msg, text) {
+    // Interpres stamps its translation with a hash of the source. Only whitespace changed,
+    // so move the stamp along — otherwise it would pay for a fresh translation.
+    if (getStringHash && msg.extra) {
+        const oldHash = getStringHash(String(msg.mes ?? ''));
+        const newHash = getStringHash(text);
+        if (msg.extra.interpres_src === oldHash) msg.extra.interpres_src = newHash;
+        if (msg.extra.interpres_code?.h === oldHash) msg.extra.interpres_code.h = newHash;
+    }
     msg.mes = text;
     if (Array.isArray(msg.swipes) && typeof msg.swipe_id === 'number' && msg.swipes[msg.swipe_id] !== undefined) {
         msg.swipes[msg.swipe_id] = text;
@@ -72,6 +86,7 @@ function applyTo(id) {
     const msg = chat[id];
     if (!msg || msg.is_system || typeof msg.mes !== 'string') return false;
 
+    if (msg.extra?.[OFF]) delete msg.extra[OFF]; // explicit apply re-enables
     const current = msg.mes;
     const out = formatText(current, formatOptions());
     if (out === current) return formatDisplayText(msg);
@@ -106,6 +121,7 @@ function restore(id) {
         done = true;
     }
     delete msg.extra[DKEY];
+    if (done) msg.extra[OFF] = true;
     return done;
 }
 
@@ -184,6 +200,48 @@ async function onUpdated(id) {
     } catch (err) {
         reportError(err);
     }
+}
+
+// Some translators (Interpres 🔄, code-block picks) redraw a message without any event.
+// Watch the chat and format the shown translation when that happens.
+const watchQueue = new Set();
+let watchTimer = null;
+function watchChat() {
+    const chatEl = document.getElementById('chat');
+    if (!chatEl || typeof MutationObserver === 'undefined') return;
+    const obs = new MutationObserver((records) => {
+        if (!settings().auto) return;
+        for (const r of records) {
+            const mes = r.target?.closest?.('.mes');
+            const id = Number(mes?.getAttribute('mesid'));
+            if (!Number.isNaN(id) && r.target.closest('.mes_text')) watchQueue.add(id);
+        }
+        if (watchQueue.size && !watchTimer) {
+            watchTimer = setTimeout(async () => {
+                watchTimer = null;
+                const ids = [...watchQueue];
+                watchQueue.clear();
+                if (busy) return;
+                const { chat } = ctx();
+                const changed = ids.filter((id) => {
+                    const msg = chat[id];
+                    if (!eligible(msg) || /<body[\s>]/i.test(msg.extra?.display_text ?? '')) return false;
+                    return formatDisplayText(msg);
+                });
+                if (changed.length) {
+                    busy = true;
+                    try {
+                        await refresh(changed);
+                    } catch (err) {
+                        reportError(err);
+                    } finally {
+                        busy = false;
+                    }
+                }
+            }, 150);
+        }
+    });
+    obs.observe(chatEl, { childList: true, subtree: true });
 }
 
 async function toggleMessage(id) {
@@ -429,6 +487,7 @@ function init() {
     installMessageButton();
     registerCommand();
     syncButtons();
+    watchChat();
 
     const { eventSource } = ctx();
     const eventTypes = ctx().eventTypes ?? ctx().event_types;
