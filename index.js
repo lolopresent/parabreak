@@ -5,7 +5,7 @@ let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -207,6 +207,45 @@ async function onUpdated(id) {
 
 // Some translators (Interpres 🔄, code-block picks) redraw a message without any event.
 // Watch the chat and format the shown translation when that happens.
+// Inside raw HTML (<div class="story">…</div>) ST applies no markdown, so the browser
+// folds every newline into a space. Show the line breaks of long prose there.
+const NO_BREAK_FIX = 'pre, code, style, script, textarea, svg, table, iframe, .parabreak-skip';
+function looksProseText(text) {
+    return text.split('\n').some((l) => l.trim().length >= 50 && /[.!?\u3002\uFF01\uFF1F]/.test(l));
+}
+function fixHtmlBreaks(root) {
+    if (!root) return;
+    // Group newline-carrying text nodes by their parent element, then judge each parent as a whole.
+    const byParent = new Map();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        const n = walker.currentNode;
+        const p = n.parentElement;
+        if (!p || p === root || !n.nodeValue.includes('\n') || !/\S/.test(n.nodeValue)) continue;
+        if (p.closest(NO_BREAK_FIX)) continue;
+        if (!byParent.has(p)) byParent.set(p, []);
+        byParent.get(p).push(n);
+    }
+    for (const [p, nodes] of byParent) {
+        if (!looksProseText(p.textContent)) continue;
+        for (const n of nodes) {
+            let t = n.nodeValue;
+            if (!n.previousSibling) t = t.replace(/^\s*\n/, '');
+            if (!n.nextSibling) t = t.replace(/\n\s*$/, '');
+            if (!t.includes('\n')) {
+                if (t !== n.nodeValue) n.nodeValue = t;
+                continue;
+            }
+            const frag = document.createDocumentFragment();
+            t.split('\n').forEach((part, i) => {
+                if (i > 0) frag.appendChild(document.createElement('br'));
+                if (part) frag.appendChild(document.createTextNode(part));
+            });
+            n.replaceWith(frag);
+        }
+    }
+}
+
 const watchQueue = new Set();
 let watchTimer = null;
 function watchChat() {
@@ -214,10 +253,20 @@ function watchChat() {
     if (!chatEl || typeof MutationObserver === 'undefined') return;
     const obs = new MutationObserver((records) => {
         if (!settings().auto) return;
+        const touched = new Set();
         for (const r of records) {
-            const mes = r.target?.closest?.('.mes');
-            const id = Number(mes?.getAttribute('mesid'));
-            if (!Number.isNaN(id) && r.target.closest('.mes_text')) watchQueue.add(id);
+            const own = r.target?.closest?.('.mes');
+            if (own && r.target.closest('.mes_text')) touched.add(own);
+            for (const node of r.addedNodes) {
+                if (node.nodeType !== 1) continue;
+                if (node.matches?.('.mes')) touched.add(node);
+                node.querySelectorAll?.('.mes').forEach((el) => touched.add(el));
+            }
+        }
+        for (const mes of touched) {
+            fixHtmlBreaks(mes.querySelector('.mes_text'));
+            const id = Number(mes.getAttribute('mesid'));
+            if (!Number.isNaN(id)) watchQueue.add(id);
         }
         if (watchQueue.size && !watchTimer) {
             watchTimer = setTimeout(async () => {
@@ -245,6 +294,7 @@ function watchChat() {
         }
     });
     obs.observe(chatEl, { childList: true, subtree: true });
+    chatEl.querySelectorAll('.mes .mes_text').forEach(fixHtmlBreaks);
 }
 
 async function toggleMessage(id) {
@@ -428,6 +478,7 @@ function renderPreview() {
         html = $('<div>').text(out).html().replace(/\n/g, '<br>');
     }
     $('#parabreak_preview').html(html);
+    fixHtmlBreaks(document.getElementById('parabreak_preview'));
 }
 
 function syncPanel() {

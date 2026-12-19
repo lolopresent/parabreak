@@ -72,7 +72,10 @@ export function formatText(input, userOpts = {}) {
         const lineSep = blankRun ? 'para' : 'line';
         blankRun = false;
 
-        if (isKeepLine(line) || isBlockToken(line)) {
+        const raw = line.replace(TOKEN_RE, (_, n) => store[Number(n)]);
+        const tagLine = /^\s*</.test(raw) && !looksProse(raw); // e.g. <div class="row">HP: 10</div>
+        const keep = tagLine || (!/^\s*</.test(raw) && isKeepLine(raw)) || isBlockToken(line) || /^( {2,}|\t)\S/.test(line);
+        if (keep) {
             push(line, 'keep', lineSep);
             continue;
         }
@@ -115,19 +118,41 @@ const VOID_TAGS = new Set(['br', 'img', 'hr', 'input', 'meta', 'link', 'source',
 const BLOCK_TAGS = new Set(['div', 'details', 'table', 'section', 'article', 'aside', 'body', 'html', 'head', 'style', 'script', 'ul', 'ol', 'dl', 'pre', 'blockquote', 'form', 'fieldset', 'header', 'footer', 'main', 'nav', 'figure', 'svg', 'center', 'thead', 'tbody', 'tr']);
 
 // Protect every outermost HTML element (nesting-aware). An unclosed block tag protects to the end.
+// Elements whose inside is never prose: always kept as one piece.
+const OPAQUE_TAGS = new Set(['style', 'script', 'svg', 'table', 'pre', 'code', 'textarea', 'select', 'iframe', 'template', 'head', 'title', 'canvas', 'video', 'audio', 'object', 'noscript', 'form', 'button', 'ul', 'ol', 'dl', 'math']);
+const KV_LINE = /^\s*[^\s:\uFF1A<>]{1,20}\s*[:\uFF1A]\s*\S/;
+
+const INLINE_TAGS = new Set(['b', 'i', 'em', 'strong', 'span', 'font', 'u', 's', 'strike', 'small', 'big', 'mark', 'a', 'q', 'sup', 'sub', 'ruby', 'del', 'ins', 'kbd', 'abbr', 'cite', 'tt', 'var', 'samp', 'label']);
+
+// Story wrappers have long sentences; status cards have short lines.
+function looksProse(inner) {
+    return inner.split('\n').some((line) => {
+        const t = line.replace(/<[^<>]*>/g, '').trim();
+        return t.length >= 50 && /[.!?\u3002\uFF01\uFF1F]/.test(t);
+    });
+}
+
+// Status-like blocks ("이름: 홍길동", "HP: 100") are data, not prose.
+function looksStructured(inner) {
+    let kv = 0;
+    for (const line of inner.split('\n')) if (KV_LINE.test(line.replace(/<[^<>]*>/g, ''))) kv++;
+    return kv >= 2;
+}
+
+// Protect opaque, structured or short elements (nesting-aware). Wrappers around long prose
+// (<div class="story">, <content>, <p>) stay open so the prose inside gets formatted.
 function protectHtml(text, protect) {
     const tagRe = /<(\/?)([A-Za-z][\w:-]*)\b[^<>]*?(\/?)>/g;
     const stack = [];
-    const spans = [];
+    let spans = [];
     let m;
     while ((m = tagRe.exec(text))) {
         const [, closing, rawName, selfClose] = m;
         const name = rawName.toLowerCase();
-        if (VOID_TAGS.has(name) || selfClose || !HTML_TAGS.has(name)) continue; // custom tags (<content>, <scene>) are transparent
+        if (VOID_TAGS.has(name) || selfClose) continue;
         if (!closing) {
-            stack.push({ name, start: m.index });
+            stack.push({ name, start: m.index, innerStart: tagRe.lastIndex });
             if (name === 'style' || name === 'script') {
-                // skip raw content
                 const end = text.toLowerCase().indexOf(`</${name}`, tagRe.lastIndex);
                 if (end >= 0) tagRe.lastIndex = end;
             }
@@ -137,14 +162,26 @@ function protectHtml(text, protect) {
         if (idx < 0) continue; // stray close tag
         const opener = stack[idx];
         stack.length = idx;
-        if (idx === 0) spans.push([opener.start, tagRe.lastIndex]);
+        const inner = text.slice(opener.innerStart, m.index);
+        const inlineOneLine = INLINE_TAGS.has(name) && !inner.includes('\n');
+        if (OPAQUE_TAGS.has(name) || inlineOneLine || looksStructured(inner) || (!INLINE_TAGS.has(name) && !looksProse(inner))) {
+            const a = opener.start;
+            const b = tagRe.lastIndex;
+            spans = spans.filter(([x, y]) => x < a || y > b); // drop spans inside this one
+            spans.push([a, b]);
+        }
     }
-    const firstBlock = stack.find((t) => BLOCK_TAGS.has(t.name));
-    if (firstBlock) {
-        // drop spans inside the unclosed block, then protect it to the end
-        while (spans.length && spans[spans.length - 1][1] > firstBlock.start) spans.pop();
-        spans.push([firstBlock.start, text.length]);
+    // An unclosed opaque element protects everything after it.
+    const open = stack.find((t) => {
+        if (INLINE_TAGS.has(t.name)) return false;
+        const rest = text.slice(t.innerStart);
+        return OPAQUE_TAGS.has(t.name) || looksStructured(rest) || !looksProse(rest);
+    });
+    if (open) {
+        spans = spans.filter(([, y]) => y <= open.start);
+        spans.push([open.start, text.length]);
     }
+    spans.sort((x, y) => x[0] - y[0]);
     let out = '';
     let pos = 0;
     for (const [a, b] of spans) {
