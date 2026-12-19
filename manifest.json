@@ -1,0 +1,10 @@
+{
+    "display_name": "¶ 문단 정리",
+    "loading_order": 100,
+    "js": "index.js",
+    "css": "style.css",
+    "author": "lolopresent",
+    "version": "1.0.0",
+    "homePage": "https://github.com/lolopresent/parabreak",
+    "auto_update": true
+}

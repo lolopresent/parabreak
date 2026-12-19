@@ -1,0 +1,366 @@
+import { formatText, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
+
+const MODULE = 'parabreak';
+const LOG = '[parabreak]';
+
+const DEFAULTS = {
+    auto: true,
+    applyUser: false,
+    dialogue: DEFAULT_FORMAT_OPTIONS.dialogue,
+    dialogueGap: DEFAULT_FORMAT_OPTIONS.dialogueGap,
+    maxSentences: DEFAULT_FORMAT_OPTIONS.maxSentences,
+    sentencePerLine: DEFAULT_FORMAT_OPTIONS.sentencePerLine,
+    quoteDouble: true,
+    quoteCorner: true,
+    quoteSingle: false,
+};
+
+const SAMPLE = '그녀가 고개를 끄덕였다. 창밖으로 비가 내리고 있었다. 그는 잠시 망설이다가 입을 열었다. 방 안은 조용했다. "알겠어. 그럼 내일 보자." 그는 문을 닫았다. *복도 끝에서 발소리가 멀어졌다. 그녀는 한참을 그 자리에 서 있었다.* 「정말… 가버렸네.」';
+
+const ctx = () => SillyTavern.getContext();
+
+function settings() {
+    const { extensionSettings } = ctx();
+    if (!extensionSettings[MODULE]) extensionSettings[MODULE] = structuredClone(DEFAULTS);
+    const s = extensionSettings[MODULE];
+    for (const k of Object.keys(DEFAULTS)) if (!Object.hasOwn(s, k)) s[k] = DEFAULTS[k];
+    return s;
+}
+
+function formatOptions() {
+    const s = settings();
+    return {
+        dialogue: s.dialogue,
+        dialogueGap: s.dialogueGap,
+        maxSentences: Number(s.maxSentences) || 0,
+        sentencePerLine: s.sentencePerLine,
+        quotes: { double: s.quoteDouble, corner: s.quoteCorner, single: s.quoteSingle },
+    };
+}
+
+// ---------- message operations ----------
+
+function eligible(msg) {
+    if (!msg || msg.is_system || typeof msg.mes !== 'string') return false;
+    if (msg.is_user && !settings().applyUser) return false;
+    return true;
+}
+
+function writeMessage(id, msg, text) {
+    msg.mes = text;
+    if (Array.isArray(msg.swipes) && typeof msg.swipe_id === 'number' && msg.swipes[msg.swipe_id] !== undefined) {
+        msg.swipes[msg.swipe_id] = text;
+    }
+}
+
+/** Format one message. Returns true if the text changed. */
+function applyTo(id) {
+    const { chat } = ctx();
+    const msg = chat[id];
+    if (!msg || msg.is_system || typeof msg.mes !== 'string') return false;
+
+    const current = msg.mes;
+    const out = formatText(current, formatOptions());
+    if (out === current) return false;
+
+    // Keep the pre-format text for undo. After /continue the old output is a prefix.
+    const prev = msg.extra?.[MODULE];
+    let orig = current;
+    if (prev && typeof prev.out === 'string' && current.startsWith(prev.out)) {
+        orig = prev.orig + current.slice(prev.out.length);
+    }
+    msg.extra = msg.extra || {};
+    msg.extra[MODULE] = { orig, out };
+    writeMessage(id, msg, out);
+    return true;
+}
+
+/** Restore one message. Returns true if restored. */
+function restore(id) {
+    const { chat } = ctx();
+    const msg = chat[id];
+    const saved = msg?.extra?.[MODULE];
+    if (!saved || msg.mes !== saved.out) return false;
+    writeMessage(id, msg, saved.orig);
+    delete msg.extra[MODULE];
+    return true;
+}
+
+function canRestore(id) {
+    const msg = ctx().chat[id];
+    const saved = msg?.extra?.[MODULE];
+    return !!saved && msg.mes === saved.out;
+}
+
+async function refresh(ids) {
+    const { chat, updateMessageBlock, eventSource, eventTypes, saveChat } = ctx();
+    for (const id of ids) {
+        updateMessageBlock(id, chat[id]);
+        await eventSource.emit(eventTypes.MESSAGE_UPDATED, id);
+    }
+    if (ids.length) await saveChat();
+    syncButtons();
+}
+
+let busy = false;
+async function onRendered(id) {
+    const s = settings();
+    if (!s.auto || busy) return;
+    id = Number(id);
+    if (!eligible(ctx().chat[id])) return;
+    busy = true;
+    try {
+        if (applyTo(id)) await refresh([id]);
+    } catch (err) {
+        console.error(LOG, err);
+    } finally {
+        busy = false;
+    }
+}
+
+async function toggleMessage(id) {
+    if (busy) return;
+    busy = true;
+    try {
+        const changed = canRestore(id) ? restore(id) : applyTo(id);
+        if (changed) await refresh([id]);
+        else toastr.info('바꿀 곳이 없어요.', '문단 정리');
+    } finally {
+        busy = false;
+    }
+}
+
+async function applyAll(undo = false) {
+    const { chat, Popup, POPUP_RESULT } = ctx();
+    if (!chat?.length) return 0;
+    const label = undo ? '이 채팅에서 문단 정리한 메시지를 모두 원래대로 돌릴까요?' : '이 채팅의 지난 메시지를 모두 정리할까요?';
+    const note = undo ? '정리 후 직접 수정한 메시지는 건너뛰어요.' : '메시지마다 원문이 남아서 나중에 되돌릴 수 있어요.';
+    const ok = await Popup.show.confirm(label, note);
+    if (ok !== POPUP_RESULT.AFFIRMATIVE) return 0;
+
+    busy = true;
+    const changed = [];
+    try {
+        chat.forEach((msg, id) => {
+            if (undo ? restore(id) : eligible(msg) && applyTo(id)) changed.push(id);
+        });
+        await refresh(changed);
+    } finally {
+        busy = false;
+    }
+    toastr.success(`${changed.length}개 메시지를 ${undo ? '되돌렸어요' : '정리했어요'}.`, '문단 정리');
+    return changed.length;
+}
+
+// ---------- message button ----------
+
+function syncButtons() {
+    document.querySelectorAll('#chat .mes').forEach((el) => {
+        let btn = el.querySelector('.parabreak_mes_btn');
+        if (!btn) {
+            const box = el.querySelector('.extraMesButtons');
+            if (!box) return;
+            btn = makeButton();
+            box.prepend(btn);
+        }
+        const id = Number(el.getAttribute('mesid'));
+        const undo = canRestore(id);
+        btn.classList.toggle('fa-paragraph', !undo);
+        btn.classList.toggle('fa-rotate-left', undo);
+        btn.title = undo ? '문단 정리 되돌리기' : '문단 정리';
+    });
+}
+
+function makeButton() {
+    const btn = document.createElement('div');
+    btn.className = 'mes_button parabreak_mes_btn fa-solid fa-paragraph interactable';
+    btn.title = '문단 정리';
+    btn.tabIndex = 0;
+    return btn;
+}
+
+function installMessageButton() {
+    const tpl = document.querySelector('#message_template .extraMesButtons');
+    if (tpl && !tpl.querySelector('.parabreak_mes_btn')) tpl.prepend(makeButton());
+    $(document).on('click', '.parabreak_mes_btn', function () {
+        const id = Number($(this).closest('.mes').attr('mesid'));
+        if (!Number.isNaN(id)) toggleMessage(id);
+    });
+}
+
+// ---------- settings panel ----------
+
+const PANEL = `
+<div id="parabreak_settings" class="extension_settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b><i class="fa-solid fa-paragraph"></i> 문단 정리</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content pb-body">
+
+      <label class="pb-switch-row">
+        <span class="pb-row-text"><b>자동 정리</b><small>새 답변이 오면 바로 정리해요</small></span>
+        <input type="checkbox" data-key="auto">
+      </label>
+      <label class="checkbox_label pb-sub"><input type="checkbox" data-key="applyUser"><span>내 메시지도 정리</span></label>
+
+      <div class="pb-section">
+        <div class="pb-title">대사</div>
+        <label class="checkbox_label"><input type="checkbox" data-key="dialogue"><span>대사를 따로 줄에 두기</span></label>
+        <div class="pb-indent" data-needs="dialogue">
+          <div class="pb-seg" data-key="dialogueGap">
+            <button type="button" data-val="para">빈 줄 띄우기</button>
+            <button type="button" data-val="line">줄만 바꾸기</button>
+          </div>
+          <div class="pb-chips">
+            <span class="pb-chip-label">대사로 볼 따옴표</span>
+            <label class="pb-chip"><input type="checkbox" data-key="quoteDouble"><span>"…" “…”</span></label>
+            <label class="pb-chip"><input type="checkbox" data-key="quoteCorner"><span>「…」『…』</span></label>
+            <label class="pb-chip"><input type="checkbox" data-key="quoteSingle"><span>'…' ‘…’</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="pb-section">
+        <div class="pb-title">서술</div>
+        <div class="pb-slider-row">
+          <span>문단당 최대</span>
+          <input type="range" min="0" max="8" step="1" data-key="maxSentences">
+          <span class="pb-badge" id="parabreak_max_val"></span>
+        </div>
+        <label class="checkbox_label"><input type="checkbox" data-key="sentencePerLine"><span>한 문단 안에서도 문장마다 줄바꿈</span></label>
+      </div>
+
+      <div class="pb-section">
+        <div class="pb-title">미리보기 <small>예문을 고쳐서 확인해 보세요</small></div>
+        <textarea id="parabreak_sample" class="text_pole pb-sample" rows="3"></textarea>
+        <div id="parabreak_preview" class="pb-preview mes_text"></div>
+      </div>
+
+      <div class="pb-actions">
+        <div id="parabreak_all" class="menu_button"><i class="fa-solid fa-wand-magic-sparkles"></i> 이 채팅 전체 정리</div>
+        <div id="parabreak_undo_all" class="menu_button"><i class="fa-solid fa-rotate-left"></i> 전체 되돌리기</div>
+      </div>
+      <small class="pb-hint">메시지 메뉴(⋯)의 <i class="fa-solid fa-paragraph"></i> 버튼으로 한 개씩 정리하거나 되돌릴 수 있어요. 코드 블록·HTML·목록·제목 줄은 건드리지 않아요.</small>
+    </div>
+  </div>
+</div>`;
+
+function renderPreview() {
+    const sample = $('#parabreak_sample').val();
+    const out = formatText(String(sample ?? ''), formatOptions());
+    const { messageFormatting } = ctx();
+    let html;
+    try {
+        html = messageFormatting(out, '', false, false, -1);
+    } catch {
+        html = $('<div>').text(out).html().replace(/\n/g, '<br>');
+    }
+    $('#parabreak_preview').html(html);
+}
+
+function syncPanel() {
+    const s = settings();
+    const $p = $('#parabreak_settings');
+    $p.find('input[type=checkbox][data-key]').each(function () {
+        this.checked = !!s[this.dataset.key];
+    });
+    $p.find('input[type=range][data-key]').each(function () {
+        this.value = s[this.dataset.key];
+    });
+    $p.find('.pb-seg').each(function () {
+        const v = s[this.dataset.key];
+        $(this).find('button').each(function () {
+            $(this).toggleClass('active', this.dataset.val === v);
+        });
+    });
+    const n = Number(s.maxSentences);
+    $('#parabreak_max_val').text(n === 0 ? '안 나눔' : `${n}문장`);
+    $p.find('[data-needs]').toggleClass('pb-disabled', !s.dialogue);
+    $p.toggleClass('pb-off', !s.auto);
+    renderPreview();
+}
+
+function bindPanel() {
+    const s = settings();
+    const save = () => {
+        ctx().saveSettingsDebounced();
+        syncPanel();
+    };
+    const $p = $('#parabreak_settings');
+    $p.on('change', 'input[type=checkbox][data-key]', function () {
+        s[this.dataset.key] = this.checked;
+        save();
+    });
+    $p.on('input', 'input[type=range][data-key]', function () {
+        s[this.dataset.key] = Number(this.value);
+        save();
+    });
+    $p.on('click', '.pb-seg button', function () {
+        s[$(this).closest('.pb-seg').data('key')] = this.dataset.val;
+        save();
+    });
+    $('#parabreak_sample').val(SAMPLE).on('input', renderPreview);
+    $('#parabreak_all').on('click', () => applyAll(false));
+    $('#parabreak_undo_all').on('click', () => applyAll(true));
+}
+
+// ---------- slash command ----------
+
+function registerCommand() {
+    const { SlashCommandParser, SlashCommand, SlashCommandArgument, ARGUMENT_TYPE } = ctx();
+    if (!SlashCommandParser?.addCommandObject) return;
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'parabreak',
+        returns: 'number of changed messages',
+        callback: async (_named, unnamed) => {
+            const arg = String(unnamed ?? '').trim();
+            const { chat } = ctx();
+            if (arg === 'all') return String(await applyAll(false));
+            if (arg === 'undo') return String(await applyAll(true));
+            const id = arg === '' ? chat.length - 1 : Number(arg);
+            if (Number.isNaN(id) || !chat[id]) return '0';
+            busy = true;
+            try {
+                const changed = applyTo(id);
+                if (changed) await refresh([id]);
+                return changed ? '1' : '0';
+            } finally {
+                busy = false;
+            }
+        },
+        unnamedArgumentList: [
+            SlashCommandArgument.fromProps({
+                description: 'message id, "all", or "undo" (default: last message)',
+                typeList: [ARGUMENT_TYPE.STRING, ARGUMENT_TYPE.NUMBER],
+                isRequired: false,
+            }),
+        ],
+        helpString: '<div>문단 정리. <code>/parabreak</code> 마지막 메시지, <code>/parabreak 12</code> 12번, <code>/parabreak all</code> 채팅 전체, <code>/parabreak undo</code> 전체 되돌리기.</div>',
+    }));
+}
+
+// ---------- init ----------
+
+function init() {
+    settings();
+    document.getElementById('extensions_settings2')?.insertAdjacentHTML('beforeend', PANEL);
+    bindPanel();
+    syncPanel();
+    installMessageButton();
+    registerCommand();
+    syncButtons();
+
+    const { eventSource, eventTypes } = ctx();
+    eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, onRendered);
+    eventSource.on(eventTypes.USER_MESSAGE_RENDERED, onRendered);
+    for (const ev of [eventTypes.CHAT_CHANGED, eventTypes.MORE_MESSAGES_LOADED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED]) {
+        if (ev) eventSource.on(ev, () => setTimeout(syncButtons, 0));
+    }
+}
+
+(function boot() {
+    const { eventSource, eventTypes } = ctx();
+    eventSource.on(eventTypes.APP_READY, init);
+})();

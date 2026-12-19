@@ -1,0 +1,244 @@
+// Parabreak formatter: pure text transform, no ST dependencies.
+
+const QUOTE_PAIRS = {
+    double: [['"', '"'], ['\u201C', '\u201D']],
+    corner: [['\u300C', '\u300D'], ['\u300E', '\u300F']],
+    single: [['\u2018', '\u2019'], ["'", "'"]],
+};
+
+const P_OPEN = '\uE000';
+const P_CLOSE = '\uE001';
+const TOKEN_RE = /\uE000(\d+)\uE001/g;
+const ABBREV_RE = /(?:^|\s)(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc|e\.g|i\.e|No)\.$/i;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+export const DEFAULT_FORMAT_OPTIONS = {
+    dialogue: true,          // put dialogue on its own line
+    dialogueGap: 'para',     // 'para' (blank line) | 'line' (single newline)
+    maxSentences: 3,         // narration sentences per paragraph, 0 = off
+    sentencePerLine: false,  // each narration sentence on its own line
+    quotes: { double: true, corner: true, single: false },
+};
+
+export function formatText(input, userOpts = {}) {
+    if (typeof input !== 'string' || !input.trim()) return input;
+    const opts = { ...DEFAULT_FORMAT_OPTIONS, ...userOpts, quotes: { ...DEFAULT_FORMAT_OPTIONS.quotes, ...(userOpts.quotes || {}) } };
+
+    const store = [];
+    const protect = (s) => {
+        store.push(s);
+        return P_OPEN + (store.length - 1) + P_CLOSE;
+    };
+
+    let text = input.replace(/\r\n?/g, '\n');
+
+    // 1. Protect things that must never be touched.
+    text = text
+        .replace(/^([ \t]*)(```|~~~)[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*$/gm, (m) => protect(m))
+        .replace(/<!--[\s\S]*?-->/g, (m) => protect(m))
+        .replace(/<([A-Za-z][\w:-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/g, (m) => protect(m))
+        .replace(/<\/?[A-Za-z][^<>]*>/g, (m) => protect(m))
+        .replace(/`[^`\n]+`/g, (m) => protect(m))
+        .replace(/\{\{[\s\S]*?\}\}/g, (m) => protect(m));
+
+    const isBlockToken = (line) => {
+        TOKEN_RE.lastIndex = 0;
+        let m;
+        while ((m = TOKEN_RE.exec(line))) {
+            if (store[Number(m[1])].includes('\n')) return true;
+        }
+        return false;
+    };
+
+    // 2. Build a flat item list: { text, kind } with separators between items.
+    const items = [];
+    const seps = []; // seps[i] = separator before items[i] (i > 0)
+    let pendingSep = null;
+    const push = (textPart, kind, sepBefore) => {
+        if (items.length) seps.push(stronger(pendingSep, sepBefore));
+        items.push({ text: textPart, kind });
+        pendingSep = null;
+    };
+
+    const lines = text.split('\n');
+    let blankRun = false;
+    for (const rawLine of lines) {
+        const line = rawLine.replace(/[ \t]+$/, '');
+        if (!line.trim()) {
+            blankRun = true;
+            continue;
+        }
+        const lineSep = blankRun ? 'para' : 'line';
+        blankRun = false;
+
+        if (isKeepLine(line) || isBlockToken(line)) {
+            push(line, 'keep', lineSep);
+            continue;
+        }
+
+        const indent = line.match(/^\s*/)[0];
+        const pieces = splitProseLine(line.trim(), opts, protect);
+        pieces.forEach((p, idx) => {
+            push((idx === 0 ? indent : '') + p.text, p.kind, idx === 0 ? lineSep : p.sep);
+        });
+    }
+
+    // 3. Dialogue neighbours get at least the dialogue gap.
+    if (opts.dialogue) {
+        for (let i = 1; i < items.length; i++) {
+            const a = items[i - 1];
+            const b = items[i];
+            if (a.kind === 'keep' || b.kind === 'keep') continue;
+            if (a.kind === 'dlg' || b.kind === 'dlg') {
+                seps[i - 1] = stronger(seps[i - 1], opts.dialogueGap);
+            }
+        }
+    }
+
+    // 4. Join and restore protected tokens.
+    let out = '';
+    items.forEach((it, i) => {
+        if (i > 0) out += seps[i - 1] === 'para' ? '\n\n' : seps[i - 1] === 'line' ? '\n' : ' ';
+        out += it.text;
+    });
+
+    // Restore repeatedly (inline quote tokens may wrap other tokens).
+    for (let guard = 0; guard < 5 && out.includes(P_OPEN); guard++) {
+        out = out.replace(TOKEN_RE, (_, n) => store[Number(n)]);
+    }
+    return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function stronger(a, b) {
+    const rank = { space: 0, line: 1, para: 2 };
+    if (!a) return b;
+    if (!b) return a;
+    return rank[a] >= rank[b] ? a : b;
+}
+
+function isKeepLine(line) {
+    const t = line.trim();
+    return /^(#{1,6}\s|>|[-+]\s|\*\s|\d+[.)]\s|\||[-*_]{3,}\s*$|\[|\{|<|!\[)/.test(t);
+}
+
+// Split one prose line into narration / dialogue pieces.
+function splitProseLine(line, opts, protect) {
+    const pairs = [];
+    for (const key of Object.keys(QUOTE_PAIRS)) {
+        if (opts.quotes[key]) pairs.push(...QUOTE_PAIRS[key]);
+    }
+
+    // Find quote spans.
+    const segs = []; // { kind: 'narr'|'dlg', text, attachNext }
+    let narrBuf = '';
+    let i = 0;
+    while (i < line.length) {
+        const ch = line[i];
+        const pair = pairs.find(([o]) => o === ch);
+        if (pair) {
+            const close = line.indexOf(pair[1], i + 1);
+            if (close > i + 1) {
+                const span = line.slice(i, close + 1);
+                const before = line.slice(0, i).replace(/[*_~]+$/, '').slice(-1);
+                const after = line.slice(close + 1).replace(/^[*_~]+/, '').charAt(0);
+                const inline = (before && WORD_CHAR_RE.test(before)) || (after && WORD_CHAR_RE.test(after));
+                if (inline || !opts.dialogue) {
+                    narrBuf += protect(span); // keep inside narration, shield from sentence split
+                } else {
+                    if (narrBuf.trim()) segs.push({ kind: 'narr', text: narrBuf.trim() });
+                    narrBuf = '';
+                    const inner = span.slice(1, -1).trim();
+                    segs.push({ kind: 'dlg', text: span, attachNext: /[,，、]$/.test(inner) });
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        narrBuf += ch;
+        i++;
+    }
+    if (narrBuf.trim()) segs.push({ kind: 'narr', text: narrBuf.trim() });
+
+    // Glue emphasis markers that ended up alone (e.g. "*" next to a quote).
+    const merged = [];
+    for (const s of segs) {
+        if (s.kind === 'narr' && /^[*_~]+$/.test(s.text) && merged.length) {
+            merged[merged.length - 1].text += s.text;
+        } else merged.push(s);
+    }
+
+    // Expand narration into sentence groups.
+    const out = [];
+    for (let k = 0; k < merged.length; k++) {
+        const s = merged[k];
+        const prev = merged[k - 1];
+        const firstSep = !prev ? 'para' : prev.attachNext ? 'space' : opts.dialogueGap;
+        if (s.kind === 'dlg') {
+            out.push({ kind: 'dlg', text: s.text, sep: firstSep, attachNext: s.attachNext });
+            continue;
+        }
+        const sentences = splitSentences(s.text);
+        const n = opts.maxSentences > 0 ? opts.maxSentences : Infinity;
+        sentences.forEach((sent, idx) => {
+            let sep;
+            if (idx === 0) sep = firstSep;
+            else if (idx % n === 0) sep = 'para';
+            else sep = opts.sentencePerLine ? 'line' : 'space';
+            out.push({ kind: 'narr', text: sent, sep });
+        });
+    }
+
+    // Separators that stay on the same line merge back into one piece.
+    const joined = [];
+    for (const p of out) {
+        const last = joined[joined.length - 1];
+        if (last && p.sep === 'space') {
+            last.text += ' ' + p.text;
+            last.attachNext = p.attachNext;
+            if (p.kind === 'dlg') last.kind = 'dlg';
+        } else joined.push({ ...p });
+    }
+    return fixEmphasis(joined);
+}
+
+function splitSentences(text) {
+    const result = [];
+    const re = /[.!?\u3002\uFF01\uFF1F]+[)\]\u300D\u300F\u201D\u2019"'*_~]*(?=\s+\S)/g;
+    let start = 0;
+    let m;
+    while ((m = re.exec(text))) {
+        const punct = m[0].match(/^[.!?\u3002\uFF01\uFF1F]+/)[0];
+        if (/^\.{2,}$/.test(punct)) continue; // ellipsis: not a sentence end
+        const end = m.index + m[0].length;
+        const chunk = text.slice(start, end);
+        if (punct === '.' && ABBREV_RE.test(chunk)) continue;
+        const next = text.slice(end).trimStart().charAt(0);
+        if (/[a-z]/.test(next)) continue; // English mid-sentence
+        result.push(chunk.trim());
+        start = end;
+    }
+    const rest = text.slice(start).trim();
+    if (rest) result.push(rest);
+    return result;
+}
+
+// Close and reopen *italic* / **bold** spans that a split cut through.
+function fixEmphasis(pieces) {
+    const all = pieces.map((p) => p.text).join(' ').replace(/\\\*/g, '');
+    const boldCount = (all.match(/\*\*/g) || []).length;
+    const italCount = (all.replace(/\*\*/g, '').match(/\*/g) || []).length;
+    if (pieces.length < 2 || boldCount % 2 || italCount % 2) return pieces; // unbalanced: leave alone
+    let bold = false;
+    let ital = false;
+    for (const p of pieces) {
+        let prefix = (bold ? '**' : '') + (ital ? '*' : '');
+        const tokens = p.text.match(/\\\*|\*\*|\*/g) || [];
+        for (const t of tokens) {
+            if (t === '**') bold = !bold;
+            else if (t === '*') ital = !ital;
+        }
+        const suffix = (ital ? '*' : '') + (bold ? '**' : '');
+        p.text = prefix + p.text + suffix;
+    }
+    return pieces;
+}

@@ -1,0 +1,234 @@
+/* ¶ 문단 정리 — follows the active SmartTheme */
+
+#parabreak_settings .pb-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 6px;
+}
+
+#parabreak_settings small {
+    opacity: 0.65;
+    font-weight: normal;
+}
+
+/* main on/off row */
+#parabreak_settings .pb-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 10px;
+    background: var(--black30a, rgba(0, 0, 0, 0.15));
+    cursor: pointer;
+}
+
+#parabreak_settings .pb-row-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.3;
+}
+
+#parabreak_settings .pb-switch-row input[type=checkbox] {
+    appearance: none;
+    -webkit-appearance: none;
+    flex: 0 0 auto;
+    width: 38px;
+    height: 22px;
+    margin: 0;
+    border-radius: 11px;
+    background: var(--SmartThemeBorderColor);
+    position: relative;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+#parabreak_settings .pb-switch-row input[type=checkbox]::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--SmartThemeBodyColor);
+    transition: transform 0.2s;
+}
+
+#parabreak_settings .pb-switch-row input[type=checkbox]:checked {
+    background: var(--SmartThemeQuoteColor);
+}
+
+#parabreak_settings .pb-switch-row input[type=checkbox]:checked::after {
+    transform: translateX(16px);
+}
+
+#parabreak_settings .pb-sub {
+    margin-left: 4px;
+}
+
+/* sections */
+#parabreak_settings .pb-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor);
+    transition: opacity 0.2s;
+}
+
+#parabreak_settings .pb-title {
+    font-size: 0.85em;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    opacity: 0.8;
+}
+
+#parabreak_settings .pb-indent {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-left: 22px;
+    transition: opacity 0.2s;
+}
+
+#parabreak_settings .pb-disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+/* segmented control */
+#parabreak_settings .pb-seg {
+    display: inline-flex;
+    align-self: flex-start;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+#parabreak_settings .pb-seg button {
+    background: transparent;
+    color: var(--SmartThemeBodyColor);
+    border: none;
+    padding: 4px 12px;
+    font-size: 0.9em;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: background 0.15s, opacity 0.15s;
+}
+
+#parabreak_settings .pb-seg button + button {
+    border-left: 1px solid var(--SmartThemeBorderColor);
+}
+
+#parabreak_settings .pb-seg button.active {
+    background: var(--SmartThemeQuoteColor);
+    color: var(--SmartThemeBlurTintColor, #111);
+    opacity: 1;
+    font-weight: 600;
+}
+
+/* quote chips */
+#parabreak_settings .pb-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+#parabreak_settings .pb-chip-label {
+    font-size: 0.85em;
+    opacity: 0.65;
+    width: 100%;
+}
+
+#parabreak_settings .pb-chip {
+    cursor: pointer;
+}
+
+#parabreak_settings .pb-chip input {
+    display: none;
+}
+
+#parabreak_settings .pb-chip span {
+    display: inline-block;
+    padding: 2px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+    font-size: 0.9em;
+    opacity: 0.55;
+    transition: all 0.15s;
+}
+
+#parabreak_settings .pb-chip input:checked + span {
+    opacity: 1;
+    border-color: var(--SmartThemeQuoteColor);
+    color: var(--SmartThemeQuoteColor);
+}
+
+/* slider */
+#parabreak_settings .pb-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+#parabreak_settings .pb-slider-row input[type=range] {
+    flex: 1;
+    min-width: 0;
+}
+
+#parabreak_settings .pb-badge {
+    min-width: 54px;
+    text-align: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    font-size: 0.85em;
+}
+
+/* preview */
+#parabreak_settings .pb-sample {
+    resize: vertical;
+    font-size: 0.9em;
+    min-height: 3.5em;
+}
+
+#parabreak_settings .pb-preview {
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px dashed var(--SmartThemeBorderColor);
+    background: var(--SmartThemeBlurTintColor);
+    font-size: 0.92em;
+}
+
+#parabreak_settings .pb-preview p {
+    margin: 0 0 0.7em;
+}
+
+#parabreak_settings .pb-preview p:last-child {
+    margin-bottom: 0;
+}
+
+/* actions */
+#parabreak_settings .pb-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#parabreak_settings .pb-actions .menu_button {
+    flex: 1 1 140px;
+    margin: 0;
+    white-space: nowrap;
+    justify-content: center;
+    gap: 6px;
+}
+
+#parabreak_settings .pb-hint {
+    line-height: 1.45;
+}
