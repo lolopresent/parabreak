@@ -46,7 +46,7 @@
     transform: none;
     display: block;
     overflow: visible;
-    background: var(--black50a, rgba(0, 0, 0, 0.35));
+    background: color-mix(in srgb, var(--SmartThemeBodyColor) 22%, transparent);
     position: relative;
     cursor: pointer;
     transition: background 0.2s;
@@ -65,7 +65,8 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: var(--SmartThemeBodyColor);
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
     transition: transform 0.2s;
 }
 
@@ -249,4 +250,10 @@
 
 #parabreak_settings .pb-hint {
     line-height: 1.45;
+}
+
+#parabreak_settings .pb-ver {
+    font-size: 0.7em;
+    opacity: 0.5;
+    margin-left: 4px;
 }

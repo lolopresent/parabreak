@@ -1,6 +1,7 @@
 import { formatText, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
 
 const MODULE = 'parabreak';
+const VERSION = '1.0.3';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -53,6 +54,16 @@ function writeMessage(id, msg, text) {
     }
 }
 
+/** Translation extensions show extra.display_text instead of mes: format that too. */
+function formatDisplayText(msg) {
+    const shown = msg.extra?.display_text;
+    if (typeof shown !== 'string') return false;
+    const out = formatText(shown, formatOptions());
+    if (out === shown) return false;
+    msg.extra.display_text = out;
+    return true;
+}
+
 /** Format one message. Returns true if the text changed. */
 function applyTo(id) {
     const { chat } = ctx();
@@ -61,7 +72,7 @@ function applyTo(id) {
 
     const current = msg.mes;
     const out = formatText(current, formatOptions());
-    if (out === current) return false;
+    if (out === current) return formatDisplayText(msg);
 
     // Keep the pre-format text for undo. After /continue the old output is a prefix.
     const prev = msg.extra?.[MODULE];
@@ -72,6 +83,7 @@ function applyTo(id) {
     msg.extra = msg.extra || {};
     msg.extra[MODULE] = { orig, out };
     writeMessage(id, msg, out);
+    formatDisplayText(msg);
     return true;
 }
 
@@ -92,30 +104,68 @@ function canRestore(id) {
     return !!saved && msg.mes === saved.out;
 }
 
-async function refresh(ids) {
-    const { chat, updateMessageBlock, eventSource, saveChat } = ctx();
-    const eventTypes = ctx().eventTypes ?? ctx().event_types;
-    for (const id of ids) {
-        updateMessageBlock(id, chat[id]);
-        await eventSource.emit(eventTypes.MESSAGE_UPDATED, id);
+function rerender(id, msg) {
+    const c = ctx();
+    if (typeof c.updateMessageBlock === 'function') {
+        c.updateMessageBlock(id, msg);
+        return;
     }
-    if (ids.length) await saveChat();
+    // Older ST: render the text ourselves.
+    const el = document.querySelector(`#chat .mes[mesid="${id}"] .mes_text`);
+    if (el && typeof c.messageFormatting === 'function') {
+        el.innerHTML = c.messageFormatting(msg.extra?.display_text ?? msg.mes, msg.name, msg.is_system, msg.is_user, id);
+    }
+}
+
+async function refresh(ids) {
+    const c = ctx();
+    const eventTypes = c.eventTypes ?? c.event_types;
+    for (const id of ids) {
+        rerender(id, c.chat[id]);
+        try {
+            await c.eventSource.emit(eventTypes.MESSAGE_UPDATED, id);
+        } catch (err) {
+            console.warn(LOG, 'MESSAGE_UPDATED listener failed', err);
+        }
+    }
+    if (ids.length) await (c.saveChat ?? c.saveChatConditional)?.();
     syncButtons();
 }
 
+let lastError = 0;
+function reportError(err) {
+    console.error(LOG, err);
+    if (Date.now() - lastError > 10000) {
+        lastError = Date.now();
+        toastr.error(String(err?.message ?? err), '문단 정리 오류');
+    }
+}
+
 let busy = false;
+const pending = new Set();
+
+// Before render: fix the stored text so the first paint is already formatted.
+function onReceived(id) {
+    if (!settings().auto) return;
+    id = Number(id);
+    try {
+        if (eligible(ctx().chat[id]) && applyTo(id)) pending.add(id);
+    } catch (err) {
+        reportError(err);
+    }
+}
+
+// After render (also after streaming): make sure the screen shows the formatted text.
 async function onRendered(id) {
-    const s = settings();
-    if (!s.auto || busy) return;
+    if (!settings().auto) return;
     id = Number(id);
     if (!eligible(ctx().chat[id])) return;
-    busy = true;
     try {
-        if (applyTo(id)) await refresh([id]);
+        const changed = applyTo(id) || pending.has(id);
+        pending.delete(id);
+        if (changed) await refresh([id]);
     } catch (err) {
-        console.error(LOG, err);
-    } finally {
-        busy = false;
+        reportError(err);
     }
 }
 
@@ -123,9 +173,12 @@ async function toggleMessage(id) {
     if (busy) return;
     busy = true;
     try {
-        const changed = canRestore(id) ? restore(id) : applyTo(id);
+        const undo = canRestore(id);
+        const changed = undo ? restore(id) : applyTo(id);
         if (changed) await refresh([id]);
-        else toastr.info('바꿀 곳이 없어요.', '문단 정리');
+        else toastr.info('이미 정리돼 있거나 나눌 곳이 없어요.', '문단 정리');
+    } catch (err) {
+        reportError(err);
     } finally {
         busy = false;
     }
@@ -146,6 +199,8 @@ async function applyAll(undo = false) {
             if (undo ? restore(id) : eligible(msg) && applyTo(id)) changed.push(id);
         });
         await refresh(changed);
+    } catch (err) {
+        reportError(err);
     } finally {
         busy = false;
     }
@@ -195,7 +250,7 @@ const PANEL = `
 <div id="parabreak_settings" class="extension_settings">
   <div class="inline-drawer">
     <div class="inline-drawer-toggle inline-drawer-header">
-      <b><i class="fa-solid fa-paragraph"></i> 문단 정리</b>
+      <b><i class="fa-solid fa-paragraph"></i> 문단 정리 <small class="pb-ver">v${VERSION}</small></b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
@@ -360,6 +415,8 @@ function init() {
 
     const { eventSource } = ctx();
     const eventTypes = ctx().eventTypes ?? ctx().event_types;
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, onReceived);
+    eventSource.on(eventTypes.MESSAGE_SENT, onReceived);
     eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, onRendered);
     eventSource.on(eventTypes.USER_MESSAGE_RENDERED, onRendered);
     for (const ev of [eventTypes.CHAT_CHANGED, eventTypes.MORE_MESSAGES_LOADED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED]) {

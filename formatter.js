@@ -186,7 +186,12 @@ function splitProseLine(line, opts, protect) {
                 const span = line.slice(i, close + 1);
                 const before = line.slice(0, i).replace(/[*_~]+$/, '').slice(-1);
                 const after = line.slice(close + 1).replace(/^[*_~]+/, '').charAt(0);
-                const inline = (before && WORD_CHAR_RE.test(before)) || (after && WORD_CHAR_RE.test(after));
+                const inner0 = span.slice(1, -1).trim();
+                const isSentence = /[.!?\u2026~\u3002\uFF01\uFF1F\u2014-]$/.test(inner0);
+                // "사랑"이라는 / "가자"라고 → part of the sentence. "가자."그는 (no space) → still dialogue.
+                const quotative = after && /^[라하고며는이를을와과란도만의냐]/.test(after);
+                const glued = (before && WORD_CHAR_RE.test(before)) || (after && WORD_CHAR_RE.test(after));
+                const inline = glued && (!isSentence || quotative);
                 if (inline || !opts.dialogue) {
                     narrBuf += protect(span); // keep inside narration, shield from sentence split
                 } else {
