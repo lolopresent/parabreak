@@ -1,7 +1,7 @@
-import { formatText, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
+import { formatText, explainUnchanged, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
 
 const MODULE = 'parabreak';
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -176,7 +176,7 @@ async function toggleMessage(id) {
         const undo = canRestore(id);
         const changed = undo ? restore(id) : applyTo(id);
         if (changed) await refresh([id]);
-        else toastr.info('이미 정리돼 있거나 나눌 곳이 없어요.', '문단 정리');
+        else toastr.info(explainUnchanged(ctx().chat[id]?.mes), '문단 정리');
     } catch (err) {
         reportError(err);
     } finally {

@@ -110,6 +110,7 @@ export function formatText(input, userOpts = {}) {
     return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+const HTML_TAGS = new Set(('a abbr address article aside audio b bdi bdo blockquote body button canvas caption center cite code col colgroup data dd del details dfn dialog div dl dt em fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hgroup html i iframe ins kbd label legend li main mark marquee menu meter nav noscript object ol optgroup option output p picture pre progress q rp rt ruby s samp script section select small span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr tt u ul var video').split(' '));
 const VOID_TAGS = new Set(['br', 'img', 'hr', 'input', 'meta', 'link', 'source', 'wbr', 'area', 'base', 'col', 'embed', 'track', 'param']);
 const BLOCK_TAGS = new Set(['div', 'details', 'table', 'section', 'article', 'aside', 'body', 'html', 'head', 'style', 'script', 'ul', 'ol', 'dl', 'pre', 'blockquote', 'form', 'fieldset', 'header', 'footer', 'main', 'nav', 'figure', 'svg', 'center', 'thead', 'tbody', 'tr']);
 
@@ -122,7 +123,7 @@ function protectHtml(text, protect) {
     while ((m = tagRe.exec(text))) {
         const [, closing, rawName, selfClose] = m;
         const name = rawName.toLowerCase();
-        if (VOID_TAGS.has(name) || selfClose) continue;
+        if (VOID_TAGS.has(name) || selfClose || !HTML_TAGS.has(name)) continue; // custom tags (<content>, <scene>) are transparent
         if (!closing) {
             stack.push({ name, start: m.index });
             if (name === 'style' || name === 'script') {
@@ -291,4 +292,24 @@ function fixEmphasis(pieces) {
         p.text = prefix + p.text + suffix;
     }
     return pieces;
+}
+
+/** Why a text was left unchanged (for the UI). */
+export function explainUnchanged(input) {
+    const text = String(input ?? '');
+    if (!text.trim()) return '빈 메시지예요.';
+    const store = [];
+    let t = text.replace(/\r\n?/g, '\n')
+        .replace(/^([ \t]*)(```|~~~)[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*$/gm, (m) => (store.push(m), ''))
+        .replace(/<!--[\s\S]*?-->/g, '');
+    t = protectHtml(t, (m) => (store.push(m), ''));
+    const prose = t.replace(/<[^<>]*>/g, '').trim();
+    if (prose.length < text.trim().length * 0.2) {
+        return '대부분이 HTML·코드 블록이라 건드리지 않았어요.';
+    }
+    const lines = prose.split('\n').filter((l) => l.trim());
+    if (lines.length && lines.every((l) => isKeepLine(l))) {
+        return '목록·제목·[ ]로 시작하는 줄만 있어서 건드리지 않았어요.';
+    }
+    return '이미 정리돼 있거나 나눌 곳이 없어요.';
 }
