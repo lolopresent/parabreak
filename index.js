@@ -93,7 +93,8 @@ function canRestore(id) {
 }
 
 async function refresh(ids) {
-    const { chat, updateMessageBlock, eventSource, eventTypes, saveChat } = ctx();
+    const { chat, updateMessageBlock, eventSource, saveChat } = ctx();
+    const eventTypes = ctx().eventTypes ?? ctx().event_types;
     for (const id of ids) {
         updateMessageBlock(id, chat[id]);
         await eventSource.emit(eventTypes.MESSAGE_UPDATED, id);
@@ -197,7 +198,8 @@ const PANEL = `
       <b><i class="fa-solid fa-paragraph"></i> 문단 정리</b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
-    <div class="inline-drawer-content pb-body">
+    <div class="inline-drawer-content">
+     <div class="pb-body">
 
       <label class="pb-switch-row">
         <span class="pb-row-text"><b>자동 정리</b><small>새 답변이 오면 바로 정리해요</small></span>
@@ -243,6 +245,7 @@ const PANEL = `
         <div id="parabreak_undo_all" class="menu_button"><i class="fa-solid fa-rotate-left"></i> 전체 되돌리기</div>
       </div>
       <small class="pb-hint">메시지 메뉴(⋯)의 <i class="fa-solid fa-paragraph"></i> 버튼으로 한 개씩 정리하거나 되돌릴 수 있어요. 코드 블록·HTML·목록·제목 줄은 건드리지 않아요.</small>
+     </div>
     </div>
   </div>
 </div>`;
@@ -343,7 +346,10 @@ function registerCommand() {
 
 // ---------- init ----------
 
+let started = false;
 function init() {
+    if (started || !document.getElementById('extensions_settings2')) return;
+    started = true;
     settings();
     document.getElementById('extensions_settings2')?.insertAdjacentHTML('beforeend', PANEL);
     bindPanel();
@@ -352,7 +358,8 @@ function init() {
     registerCommand();
     syncButtons();
 
-    const { eventSource, eventTypes } = ctx();
+    const { eventSource } = ctx();
+    const eventTypes = ctx().eventTypes ?? ctx().event_types;
     eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, onRendered);
     eventSource.on(eventTypes.USER_MESSAGE_RENDERED, onRendered);
     for (const ev of [eventTypes.CHAT_CHANGED, eventTypes.MORE_MESSAGES_LOADED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED]) {
@@ -360,7 +367,13 @@ function init() {
     }
 }
 
-(function boot() {
-    const { eventSource, eventTypes } = ctx();
+jQuery(() => {
+    try {
+        init();
+    } catch (err) {
+        console.error(LOG, 'init failed', err);
+    }
+    const { eventSource } = ctx();
+    const eventTypes = ctx().eventTypes ?? ctx().event_types;
     eventSource.on(eventTypes.APP_READY, init);
-})();
+});

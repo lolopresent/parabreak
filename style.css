@@ -39,10 +39,22 @@
     height: 22px;
     margin: 0;
     border-radius: 11px;
-    background: var(--SmartThemeBorderColor);
+    border: none;
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--SmartThemeBorderColor);
+    filter: none;
+    transform: none;
+    display: block;
+    overflow: visible;
+    background: var(--black50a, rgba(0, 0, 0, 0.35));
     position: relative;
     cursor: pointer;
     transition: background 0.2s;
+}
+
+#parabreak_settings .pb-switch-row input[type=checkbox]::before {
+    content: none;
+    display: none;
 }
 
 #parabreak_settings .pb-switch-row input[type=checkbox]::after {
@@ -59,6 +71,7 @@
 
 #parabreak_settings .pb-switch-row input[type=checkbox]:checked {
     background: var(--SmartThemeQuoteColor);
+    box-shadow: none;
 }
 
 #parabreak_settings .pb-switch-row input[type=checkbox]:checked::after {
@@ -204,6 +217,11 @@
     border: 1px dashed var(--SmartThemeBorderColor);
     background: var(--SmartThemeBlurTintColor);
     font-size: 0.92em;
+}
+
+#parabreak_settings .pb-preview q::before,
+#parabreak_settings .pb-preview q::after {
+    content: '';
 }
 
 #parabreak_settings .pb-preview p {
