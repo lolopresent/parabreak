@@ -235,7 +235,7 @@ function splitProseLine(line, opts, protect) {
             if (idx === 0) sep = firstSep;
             else if (idx % n === 0) sep = 'para';
             else sep = opts.sentencePerLine ? 'line' : 'space';
-            out.push({ kind: 'narr', text: sent, sep });
+            out.push({ kind: 'narr', text: sent.text, sep, gap: idx === 0 ? ' ' : sent.gap });
         });
     }
 
@@ -244,7 +244,7 @@ function splitProseLine(line, opts, protect) {
     for (const p of out) {
         const last = joined[joined.length - 1];
         if (last && p.sep === 'space') {
-            last.text += ' ' + p.text;
+            last.text += (p.gap ?? ' ') + p.text;
             last.attachNext = p.attachNext;
             if (p.kind === 'dlg') last.kind = 'dlg';
         } else joined.push({ ...p });
@@ -252,24 +252,37 @@ function splitProseLine(line, opts, protect) {
     return fixEmphasis(joined);
 }
 
+const CJK_END = /[\u3002\uFF01\uFF1F]/;
+
+// Returns [{ text, gap }] where gap is the whitespace that preceded the sentence in the source.
 function splitSentences(text) {
     const result = [];
-    const re = /[.!?\u3002\uFF01\uFF1F]+[)\]\u300D\u300F\u201D\u2019"'*_~]*(?=\s+\S)/g;
+    const re = /[.!?\u3002\uFF01\uFF1F]+[)\]\u300D\u300F\u201D\u2019"'*_~\uFF09]*/g;
     let start = 0;
+    let gap = '';
     let m;
     while ((m = re.exec(text))) {
         const punct = m[0].match(/^[.!?\u3002\uFF01\uFF1F]+/)[0];
-        if (/^\.{2,}$/.test(punct)) continue; // ellipsis: not a sentence end
         const end = m.index + m[0].length;
-        const chunk = text.slice(start, end);
-        if (punct === '.' && ABBREV_RE.test(chunk)) continue;
-        const next = text.slice(end).trimStart().charAt(0);
-        if (/[a-z]/.test(next)) continue; // English mid-sentence
-        result.push(chunk.trim());
-        start = end;
+        const rest = text.slice(end);
+        const ws = rest.match(/^\s*/)[0];
+        const next = rest.charAt(ws.length);
+        if (!next) break; // end of text
+        if (CJK_END.test(punct)) {
+            // Chinese / Japanese: no space needed after 。！？
+        } else {
+            if (!ws) continue;
+            if (/^\.{2,}$/.test(punct)) continue; // ellipsis
+            if (punct === '.' && ABBREV_RE.test(text.slice(start, end))) continue;
+            if (/[a-z]/.test(next)) continue; // English mid-sentence
+        }
+        result.push({ text: text.slice(start, end).trim(), gap });
+        gap = ws ? ' ' : '';
+        start = end + ws.length;
+        re.lastIndex = start;
     }
-    const rest = text.slice(start).trim();
-    if (rest) result.push(rest);
+    const restText = text.slice(start).trim();
+    if (restText) result.push({ text: restText, gap });
     return result;
 }
 

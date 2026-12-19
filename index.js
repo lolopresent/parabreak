@@ -1,7 +1,7 @@
 import { formatText, explainUnchanged, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
 
 const MODULE = 'parabreak';
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -55,12 +55,14 @@ function writeMessage(id, msg, text) {
 }
 
 /** Translation extensions show extra.display_text instead of mes: format that too. */
+const DKEY = `${MODULE}_display`;
 function formatDisplayText(msg) {
     const shown = msg.extra?.display_text;
     if (typeof shown !== 'string') return false;
     const out = formatText(shown, formatOptions());
     if (out === shown) return false;
     msg.extra.display_text = out;
+    msg.extra[DKEY] = { orig: shown, out };
     return true;
 }
 
@@ -87,21 +89,31 @@ function applyTo(id) {
     return true;
 }
 
-/** Restore one message. Returns true if restored. */
+/** Restore one message (and its translation). Returns true if anything was restored. */
 function restore(id) {
-    const { chat } = ctx();
-    const msg = chat[id];
-    const saved = msg?.extra?.[MODULE];
-    if (!saved || msg.mes !== saved.out) return false;
-    writeMessage(id, msg, saved.orig);
+    const msg = ctx().chat[id];
+    if (!msg?.extra) return false;
+    let done = false;
+    const saved = msg.extra[MODULE];
+    if (saved && msg.mes === saved.out) {
+        writeMessage(id, msg, saved.orig);
+        done = true;
+    }
     delete msg.extra[MODULE];
-    return true;
+    const d = msg.extra[DKEY];
+    if (d && msg.extra.display_text === d.out) {
+        msg.extra.display_text = d.orig;
+        done = true;
+    }
+    delete msg.extra[DKEY];
+    return done;
 }
 
 function canRestore(id) {
     const msg = ctx().chat[id];
     const saved = msg?.extra?.[MODULE];
-    return !!saved && msg.mes === saved.out;
+    const d = msg?.extra?.[DKEY];
+    return (!!saved && msg.mes === saved.out) || (!!d && msg.extra.display_text === d.out);
 }
 
 function rerender(id, msg) {
@@ -119,15 +131,7 @@ function rerender(id, msg) {
 
 async function refresh(ids) {
     const c = ctx();
-    const eventTypes = c.eventTypes ?? c.event_types;
-    for (const id of ids) {
-        rerender(id, c.chat[id]);
-        try {
-            await c.eventSource.emit(eventTypes.MESSAGE_UPDATED, id);
-        } catch (err) {
-            console.warn(LOG, 'MESSAGE_UPDATED listener failed', err);
-        }
-    }
+    for (const id of ids) rerender(id, c.chat[id]);
     if (ids.length) await (c.saveChat ?? c.saveChatConditional)?.();
     syncButtons();
 }
@@ -164,6 +168,19 @@ async function onRendered(id) {
         const changed = applyTo(id) || pending.has(id);
         pending.delete(id);
         if (changed) await refresh([id]);
+    } catch (err) {
+        reportError(err);
+    }
+}
+
+// Translators that finish later (or a user edit): format the shown translation.
+async function onUpdated(id) {
+    if (!settings().auto || busy) return;
+    id = Number(id);
+    const msg = ctx().chat[id];
+    if (!eligible(msg)) return;
+    try {
+        if (formatDisplayText(msg)) await refresh([id]);
     } catch (err) {
         reportError(err);
     }
@@ -419,6 +436,7 @@ function init() {
     eventSource.on(eventTypes.MESSAGE_SENT, onReceived);
     eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, onRendered);
     eventSource.on(eventTypes.USER_MESSAGE_RENDERED, onRendered);
+    eventSource.on(eventTypes.MESSAGE_UPDATED, onUpdated);
     for (const ev of [eventTypes.CHAT_CHANGED, eventTypes.MORE_MESSAGES_LOADED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED]) {
         if (ev) eventSource.on(ev, () => setTimeout(syncButtons, 0));
     }
