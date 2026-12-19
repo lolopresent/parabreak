@@ -233,6 +233,17 @@
     margin-bottom: 0;
 }
 
+/* bulk */
+#parabreak_settings .pb-bulk {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#parabreak_settings #parabreak_range {
+    margin: 0;
+}
+
 /* actions */
 #parabreak_settings .pb-actions {
     display: flex;

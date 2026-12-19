@@ -1,10 +1,11 @@
 import { formatText, explainUnchanged, DEFAULT_FORMAT_OPTIONS } from './formatter.js';
+import { makeRecord, recordMatches, recordOriginal } from './undo.js';
 
 let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.0.6';
+const VERSION = '1.1.0';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -17,6 +18,7 @@ const DEFAULTS = {
     quoteDouble: true,
     quoteCorner: true,
     quoteSingle: false,
+    bulkRange: '50',
 };
 
 const SAMPLE = '그녀가 고개를 끄덕였다. 창밖으로 비가 내리고 있었다. 그는 잠시 망설이다가 입을 열었다. 방 안은 조용했다. "알겠어. 그럼 내일 보자." 그는 문을 닫았다. *복도 끝에서 발소리가 멀어졌다. 그녀는 한참을 그 자리에 서 있었다.* 「정말… 가버렸네.」';
@@ -75,8 +77,10 @@ function formatDisplayText(msg) {
     if (typeof shown !== 'string') return false;
     const out = formatText(shown, formatOptions());
     if (out === shown) return false;
+    const prev = msg.extra[DKEY];
+    const orig = prev && recordMatches(prev, shown, { prefix: true }) ? recordOriginal(prev, shown) : shown;
     msg.extra.display_text = out;
-    msg.extra[DKEY] = { orig: shown, out };
+    msg.extra[DKEY] = makeRecord(orig, out);
     return true;
 }
 
@@ -93,12 +97,9 @@ function applyTo(id) {
 
     // Keep the pre-format text for undo. After /continue the old output is a prefix.
     const prev = msg.extra?.[MODULE];
-    let orig = current;
-    if (prev && typeof prev.out === 'string' && current.startsWith(prev.out)) {
-        orig = prev.orig + current.slice(prev.out.length);
-    }
+    const orig = prev && recordMatches(prev, current, { prefix: true }) ? recordOriginal(prev, current) : current;
     msg.extra = msg.extra || {};
-    msg.extra[MODULE] = { orig, out };
+    msg.extra[MODULE] = makeRecord(orig, out);
     writeMessage(id, msg, out);
     formatDisplayText(msg);
     return true;
@@ -110,14 +111,14 @@ function restore(id) {
     if (!msg?.extra) return false;
     let done = false;
     const saved = msg.extra[MODULE];
-    if (saved && msg.mes === saved.out) {
-        writeMessage(id, msg, saved.orig);
+    if (saved && recordMatches(saved, msg.mes)) {
+        writeMessage(id, msg, recordOriginal(saved, msg.mes));
         done = true;
     }
     delete msg.extra[MODULE];
     const d = msg.extra[DKEY];
-    if (d && msg.extra.display_text === d.out) {
-        msg.extra.display_text = d.orig;
+    if (d && recordMatches(d, msg.extra.display_text)) {
+        msg.extra.display_text = recordOriginal(d, msg.extra.display_text);
         done = true;
     }
     delete msg.extra[DKEY];
@@ -129,7 +130,7 @@ function canRestore(id) {
     const msg = ctx().chat[id];
     const saved = msg?.extra?.[MODULE];
     const d = msg?.extra?.[DKEY];
-    return (!!saved && msg.mes === saved.out) || (!!d && msg.extra.display_text === d.out);
+    return recordMatches(saved, msg?.mes) || recordMatches(d, msg?.extra?.display_text);
 }
 
 function rerender(id, msg) {
@@ -147,7 +148,9 @@ function rerender(id, msg) {
 
 async function refresh(ids) {
     const c = ctx();
-    for (const id of ids) rerender(id, c.chat[id]);
+    for (const id of ids) {
+        if (document.querySelector(`#chat .mes[mesid="${id}"]`)) rerender(id, c.chat[id]);
+    }
     if (ids.length) await (c.saveChat ?? c.saveChatConditional)?.();
     syncButtons();
 }
@@ -259,27 +262,49 @@ async function toggleMessage(id) {
     }
 }
 
-async function applyAll(undo = false) {
+const RANGE_LABEL = { 20: '최근 20개', 50: '최근 50개', 100: '최근 100개', screen: '화면에 불러온 메시지', all: '이 채팅 전체' };
+
+function rangeIds(range) {
+    const { chat } = ctx();
+    const all = chat.map((_, i) => i);
+    if (range === 'all') return all;
+    if (range === 'screen') {
+        return [...document.querySelectorAll('#chat .mes[mesid]')].map((el) => Number(el.getAttribute('mesid'))).filter((i) => chat[i]);
+    }
+    return all.slice(-Number(range || 50));
+}
+
+async function applyAll(undo = false, range = settings().bulkRange) {
     const { chat, Popup, POPUP_RESULT } = ctx();
-    if (!chat?.length) return 0;
-    const label = undo ? '이 채팅에서 문단 정리한 메시지를 모두 원래대로 돌릴까요?' : '이 채팅의 지난 메시지를 모두 정리할까요?';
-    const note = undo ? '정리 후 직접 수정한 메시지는 건너뛰어요.' : '메시지마다 원문이 남아서 나중에 되돌릴 수 있어요.';
-    const ok = await Popup.show.confirm(label, note);
-    if (ok !== POPUP_RESULT.AFFIRMATIVE) return 0;
+    if (!chat?.length || busy) return 0;
+    const ids = rangeIds(range);
+    if (range === 'all' && ids.length > 100) {
+        const ok = await Popup.show.confirm(
+            undo ? `메시지 ${ids.length}개를 모두 되돌릴까요?` : `메시지 ${ids.length}개를 모두 정리할까요?`,
+            '긴 채팅은 몇 초 걸릴 수 있어요. 되돌리기 기록은 메시지마다 아주 작게만 남아요.',
+        );
+        if (ok !== POPUP_RESULT.AFFIRMATIVE) return 0;
+    }
 
     busy = true;
     const changed = [];
+    const progress = ids.length > 300 ? toastr.info('정리하는 중…', '문단 정리', { timeOut: 0, extendedTimeOut: 0 }) : null;
     try {
-        chat.forEach((msg, id) => {
+        for (let k = 0; k < ids.length; k++) {
+            const id = ids[k];
+            const msg = chat[id];
             if (undo ? restore(id) : eligible(msg) && applyTo(id)) changed.push(id);
-        });
+            if (k % 150 === 149) await new Promise((r) => setTimeout(r, 0)); // keep the page responsive
+        }
         await refresh(changed);
     } catch (err) {
         reportError(err);
     } finally {
         busy = false;
+        if (progress) toastr.clear(progress);
     }
-    toastr.success(`${changed.length}개 메시지를 ${undo ? '되돌렸어요' : '정리했어요'}.`, '문단 정리');
+    const where = RANGE_LABEL[range] ?? '';
+    toastr.success(changed.length ? `${where}에서 ${changed.length}개를 ${undo ? '되돌렸어요' : '정리했어요'}.` : `${where}에 ${undo ? '되돌릴' : '정리할'} 메시지가 없어요.`, '문단 정리');
     return changed.length;
 }
 
@@ -370,9 +395,21 @@ const PANEL = `
         <div id="parabreak_preview" class="pb-preview mes_text"></div>
       </div>
 
-      <div class="pb-actions">
-        <div id="parabreak_all" class="menu_button"><i class="fa-solid fa-wand-magic-sparkles"></i> 이 채팅 전체 정리</div>
-        <div id="parabreak_undo_all" class="menu_button"><i class="fa-solid fa-rotate-left"></i> 전체 되돌리기</div>
+      <div class="pb-section">
+        <div class="pb-title">지난 메시지</div>
+        <div class="pb-bulk">
+          <select id="parabreak_range" class="text_pole">
+            <option value="20">최근 20개</option>
+            <option value="50">최근 50개</option>
+            <option value="100">최근 100개</option>
+            <option value="screen">화면에 불러온 메시지</option>
+            <option value="all">이 채팅 전체</option>
+          </select>
+          <div class="pb-actions">
+            <div id="parabreak_all" class="menu_button" title="고른 범위를 정리해요"><i class="fa-solid fa-wand-magic-sparkles"></i> 정리</div>
+            <div id="parabreak_undo_all" class="menu_button" title="고른 범위에서 정리한 걸 원래대로 돌려요"><i class="fa-solid fa-rotate-left"></i> 되돌리기</div>
+          </div>
+        </div>
       </div>
       <small class="pb-hint">메시지 메뉴(⋯)의 <i class="fa-solid fa-paragraph"></i> 버튼으로 한 개씩 정리하거나 되돌릴 수 있어요. 코드 블록·HTML·목록·제목 줄은 건드리지 않아요.</small>
      </div>
@@ -435,6 +472,10 @@ function bindPanel() {
         save();
     });
     $('#parabreak_sample').val(SAMPLE).on('input', renderPreview);
+    $('#parabreak_range').val(String(s.bulkRange)).on('change', function () {
+        s.bulkRange = this.value;
+        ctx().saveSettingsDebounced();
+    });
     $('#parabreak_all').on('click', () => applyAll(false));
     $('#parabreak_undo_all').on('click', () => applyAll(true));
 }
@@ -450,8 +491,10 @@ function registerCommand() {
         callback: async (_named, unnamed) => {
             const arg = String(unnamed ?? '').trim();
             const { chat } = ctx();
-            if (arg === 'all') return String(await applyAll(false));
-            if (arg === 'undo') return String(await applyAll(true));
+            if (arg === 'all') return String(await applyAll(false, 'all'));
+            if (arg === 'undo') return String(await applyAll(true, 'all'));
+            const recent = arg.match(/^recent\s+(\d+)$/);
+            if (recent) return String(await applyAll(false, recent[1]));
             const id = arg === '' ? chat.length - 1 : Number(arg);
             if (Number.isNaN(id) || !chat[id]) return '0';
             busy = true;
@@ -470,7 +513,7 @@ function registerCommand() {
                 isRequired: false,
             }),
         ],
-        helpString: '<div>문단 정리. <code>/parabreak</code> 마지막 메시지, <code>/parabreak 12</code> 12번, <code>/parabreak all</code> 채팅 전체, <code>/parabreak undo</code> 전체 되돌리기.</div>',
+        helpString: '<div>문단 정리. <code>/parabreak</code> 마지막 메시지, <code>/parabreak 12</code> 12번, <code>/parabreak recent 30</code> 최근 30개, <code>/parabreak all</code> 채팅 전체, <code>/parabreak undo</code> 전체 되돌리기.</div>',
     }));
 }
 
