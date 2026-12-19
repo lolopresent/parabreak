@@ -5,7 +5,7 @@ let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -213,6 +213,14 @@ const NO_BREAK_FIX = 'pre, code, style, script, textarea, svg, table, iframe, .p
 function looksProseText(text) {
     return text.split('\n').some((l) => l.trim().length >= 50 && /[.!?\u3002\uFF01\uFF1F]/.test(l));
 }
+const BLOCK_EL = /^(DIV|P|UL|OL|LI|TABLE|H[1-6]|BLOCKQUOTE|PRE|HR|DETAILS|SUMMARY|SECTION|ARTICLE|HEADER|FOOTER|ASIDE|NAV|FIGURE|STYLE|SCRIPT|IFRAME|BR)$/;
+// A whitespace-only gap counts only between inline things ("대사"</q>\n\n<q>"대사").
+function isInlineSide(node) {
+    if (!node) return false;
+    if (node.nodeType === 3) return true;
+    return node.nodeType === 1 && !BLOCK_EL.test(node.tagName);
+}
+
 function fixHtmlBreaks(root) {
     if (!root) return;
     // Group newline-carrying text nodes by their parent element, then judge each parent as a whole.
@@ -221,7 +229,8 @@ function fixHtmlBreaks(root) {
     while (walker.nextNode()) {
         const n = walker.currentNode;
         const p = n.parentElement;
-        if (!p || p === root || !n.nodeValue.includes('\n') || !/\S/.test(n.nodeValue)) continue;
+        if (!p || p === root || !n.nodeValue.includes('\n')) continue;
+        if (!/\S/.test(n.nodeValue) && !(isInlineSide(n.previousSibling) && isInlineSide(n.nextSibling))) continue; // gap between blocks
         if (p.closest(NO_BREAK_FIX)) continue;
         if (!byParent.has(p)) byParent.set(p, []);
         byParent.get(p).push(n);
@@ -237,13 +246,34 @@ function fixHtmlBreaks(root) {
                 continue;
             }
             const frag = document.createDocumentFragment();
-            t.split('\n').forEach((part, i) => {
-                if (i > 0) frag.appendChild(document.createElement('br'));
-                if (part) frag.appendChild(document.createTextNode(part));
+            const lines = t.split('\n');
+            lines.forEach((part, i) => {
+                if (/^\s*([*_-])\1{2,}\s*$/.test(part)) {
+                    frag.appendChild(document.createElement('hr')); // *** / --- divider
+                    return;
+                }
+                const prevHr = i > 0 && /^\s*([*_-])\1{2,}\s*$/.test(lines[i - 1]);
+                if (i > 0 && !prevHr) frag.appendChild(document.createElement('br'));
+                if (part) appendInlineMarkdown(frag, part);
             });
             n.replaceWith(frag);
         }
     }
+}
+
+// **bold** and *italic* inside raw HTML, which ST leaves as plain asterisks.
+function appendInlineMarkdown(parent, text) {
+    const re = /\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*/g;
+    let pos = 0;
+    let m;
+    while ((m = re.exec(text))) {
+        if (m.index > pos) parent.appendChild(document.createTextNode(text.slice(pos, m.index)));
+        const el = document.createElement(m[1] !== undefined ? 'strong' : 'em');
+        el.textContent = m[1] ?? m[2];
+        parent.appendChild(el);
+        pos = re.lastIndex;
+    }
+    if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)));
 }
 
 const watchQueue = new Set();
