@@ -5,7 +5,7 @@ let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -19,6 +19,7 @@ const DEFAULTS = {
     quoteCorner: true,
     quoteSingle: false,
     bulkRange: '50',
+    htmlBreaks: true,
 };
 
 const SAMPLE = '그녀가 고개를 끄덕였다. 창밖으로 비가 내리고 있었다. 그는 잠시 망설이다가 입을 열었다. 방 안은 조용했다. "알겠어. 그럼 내일 보자." 그는 문을 닫았다. *복도 끝에서 발소리가 멀어졌다. 그녀는 한참을 그 자리에 서 있었다.* 「정말… 가버렸네.」';
@@ -48,11 +49,15 @@ function formatOptions() {
 
 const OFF = `${MODULE}_off`; // set when the user undid this message: leave it alone
 
-function eligible(msg) {
+function eligibleBase(msg) {
     if (!msg || msg.is_system || typeof msg.mes !== 'string') return false;
-    if (msg.extra?.[OFF]) return false;
     if (msg.is_user && !settings().applyUser) return false;
     return true;
+}
+
+/** For automatic work: also respects a manual undo on that message. */
+function eligible(msg) {
+    return eligibleBase(msg) && !msg.extra?.[OFF];
 }
 
 function writeMessage(id, msg, text) {
@@ -222,7 +227,8 @@ function isInlineSide(node) {
 }
 
 function fixHtmlBreaks(root) {
-    if (!root) return;
+    if (!root) return 0;
+    let fixed = 0;
     // Group newline-carrying text nodes by their parent element, then judge each parent as a whole.
     const byParent = new Map();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -257,8 +263,10 @@ function fixHtmlBreaks(root) {
                 if (part) appendInlineMarkdown(frag, part);
             });
             n.replaceWith(frag);
+            fixed++;
         }
     }
+    return fixed;
 }
 
 // **bold** and *italic* inside raw HTML, which ST leaves as plain asterisks.
@@ -282,7 +290,8 @@ function watchChat() {
     const chatEl = document.getElementById('chat');
     if (!chatEl || typeof MutationObserver === 'undefined') return;
     const obs = new MutationObserver((records) => {
-        if (!settings().auto) return;
+        const st = settings();
+        if (!st.auto && !st.htmlBreaks) return;
         const touched = new Set();
         for (const r of records) {
             const own = r.target?.closest?.('.mes');
@@ -294,9 +303,9 @@ function watchChat() {
             }
         }
         for (const mes of touched) {
-            fixHtmlBreaks(mes.querySelector('.mes_text'));
+            if (st.htmlBreaks) fixHtmlBreaks(mes.querySelector('.mes_text'));
             const id = Number(mes.getAttribute('mesid'));
-            if (!Number.isNaN(id)) watchQueue.add(id);
+            if (st.auto && !Number.isNaN(id)) watchQueue.add(id);
         }
         if (watchQueue.size && !watchTimer) {
             watchTimer = setTimeout(async () => {
@@ -324,7 +333,7 @@ function watchChat() {
         }
     });
     obs.observe(chatEl, { childList: true, subtree: true });
-    chatEl.querySelectorAll('.mes .mes_text').forEach(fixHtmlBreaks);
+    if (settings().htmlBreaks) chatEl.querySelectorAll('.mes .mes_text').forEach(fixHtmlBreaks);
 }
 
 async function toggleMessage(id) {
@@ -333,8 +342,17 @@ async function toggleMessage(id) {
     try {
         const undo = canRestore(id);
         const changed = undo ? restore(id) : applyTo(id);
-        if (changed) await refresh([id]);
-        else toastr.info(explainUnchanged(ctx().chat[id]?.mes), '문단 정리');
+        if (changed) {
+            await refresh([id]);
+        } else {
+            // Text is already fine: the problem may be how it shows inside raw HTML.
+            const c = ctx();
+            rerender(id, c.chat[id]);
+            const el = document.querySelector(`#chat .mes[mesid="${id}"] .mes_text`);
+            const shown = fixHtmlBreaks(el);
+            if (shown) toastr.success('글은 이미 정리돼 있어서, 화면 줄바꿈만 맞췄어요.', '문단 정리');
+            else toastr.info(explainUnchanged(c.chat[id]?.extra?.display_text ?? c.chat[id]?.mes), '문단 정리');
+        }
     } catch (err) {
         reportError(err);
     } finally {
@@ -373,7 +391,7 @@ async function applyAll(undo = false, range = settings().bulkRange) {
         for (let k = 0; k < ids.length; k++) {
             const id = ids[k];
             const msg = chat[id];
-            if (undo ? restore(id) : eligible(msg) && applyTo(id)) changed.push(id);
+            if (undo ? restore(id) : eligibleBase(msg) && applyTo(id)) changed.push(id);
             if (k % 150 === 149) await new Promise((r) => setTimeout(r, 0)); // keep the page responsive
         }
         await refresh(changed);
@@ -441,6 +459,7 @@ const PANEL = `
         <input type="checkbox" data-key="auto">
       </label>
       <label class="checkbox_label pb-sub"><input type="checkbox" data-key="applyUser"><span>내 메시지도 정리</span></label>
+      <label class="checkbox_label pb-sub" title="&lt;div&gt; 같은 HTML 안의 글은 실리태번이 줄바꿈을 지워서 보여줘요. 켜 두면 화면에서 줄바꿈·대사 줄·*기울임*을 살려요. 자동 정리를 꺼도 따로 동작해요."><input type="checkbox" data-key="htmlBreaks"><span>HTML 안 글도 줄바꿈 보이기</span></label>
 
       <div class="pb-section">
         <div class="pb-title">대사</div>
@@ -508,7 +527,7 @@ function renderPreview() {
         html = $('<div>').text(out).html().replace(/\n/g, '<br>');
     }
     $('#parabreak_preview').html(html);
-    fixHtmlBreaks(document.getElementById('parabreak_preview'));
+    if (settings().htmlBreaks) fixHtmlBreaks(document.getElementById('parabreak_preview'));
 }
 
 function syncPanel() {
@@ -543,6 +562,14 @@ function bindPanel() {
     $p.on('change', 'input[type=checkbox][data-key]', function () {
         s[this.dataset.key] = this.checked;
         save();
+        if (this.dataset.key === 'htmlBreaks') {
+            const c = ctx();
+            document.querySelectorAll('#chat .mes[mesid]').forEach((el) => {
+                const id = Number(el.getAttribute('mesid'));
+                if (c.chat[id]) rerender(id, c.chat[id]);
+                if (s.htmlBreaks) fixHtmlBreaks(el.querySelector('.mes_text'));
+            });
+        }
     });
     $p.on('input', 'input[type=range][data-key]', function () {
         s[this.dataset.key] = Number(this.value);
