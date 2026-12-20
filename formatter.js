@@ -15,7 +15,7 @@ const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 export const DEFAULT_FORMAT_OPTIONS = {
     dialogue: true,          // put dialogue on its own line
     dialogueGap: 'para',     // 'para' (blank line) | 'line' (single newline)
-    maxSentences: 3,         // narration sentences per paragraph, 0 = off
+    maxChars: 400,           // split only narration paragraphs longer than this (chars), 0 = off
     sentencePerLine: false,  // each narration sentence on its own line
     quotes: { double: true, corner: true, single: false },
 };
@@ -266,11 +266,11 @@ function splitProseLine(line, opts, protect) {
             continue;
         }
         const sentences = splitSentences(s.text);
-        const n = opts.maxSentences > 0 ? opts.maxSentences : Infinity;
+        const breaks = paragraphBreaks(sentences, opts.maxChars);
         sentences.forEach((sent, idx) => {
             let sep;
             if (idx === 0) sep = firstSep;
-            else if (idx % n === 0) sep = 'para';
+            else if (breaks.has(idx)) sep = 'para';
             else sep = opts.sentencePerLine ? 'line' : 'space';
             out.push({ kind: 'narr', text: sent.text, sep, gap: idx === 0 ? ' ' : sent.gap });
         });
@@ -287,6 +287,26 @@ function splitProseLine(line, opts, protect) {
         } else joined.push({ ...p });
     }
     return fixEmphasis(joined);
+}
+
+// Where to start new paragraphs: only when the run is longer than maxChars,
+// cut into even-sized chunks that each stay within maxChars.
+function paragraphBreaks(sentences, maxChars) {
+    const breaks = new Set();
+    const total = sentences.reduce((n, x) => n + x.text.length, 0);
+    if (!(maxChars > 0) || total <= maxChars || sentences.length < 2) return breaks;
+    const target = total / Math.ceil(total / maxChars);
+    let cur = 0;
+    sentences.forEach((sent, idx) => {
+        const len = sent.text.length;
+        const remaining = sentences.slice(idx).reduce((n, x) => n + x.text.length, 0);
+        if (idx > 0 && cur > 0 && (cur + len > maxChars || cur >= target) && remaining >= target * 0.35) {
+            breaks.add(idx);
+            cur = 0;
+        }
+        cur += len;
+    });
+    return breaks;
 }
 
 const CJK_END = /[\u3002\uFF01\uFF1F]/;

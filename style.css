@@ -268,3 +268,8 @@
     opacity: 0.5;
     margin-left: 4px;
 }
+
+#parabreak_settings .pb-note {
+    margin-top: -2px;
+    font-size: 0.8em;
+}

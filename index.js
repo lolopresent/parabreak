@@ -5,7 +5,7 @@ let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.2.2';
+const VERSION = '1.3.0';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -13,7 +13,7 @@ const DEFAULTS = {
     applyUser: false,
     dialogue: DEFAULT_FORMAT_OPTIONS.dialogue,
     dialogueGap: DEFAULT_FORMAT_OPTIONS.dialogueGap,
-    maxSentences: DEFAULT_FORMAT_OPTIONS.maxSentences,
+    paraLength: 3, // index into PARA_LEVELS
     sentencePerLine: DEFAULT_FORMAT_OPTIONS.sentencePerLine,
     quoteDouble: true,
     quoteCorner: true,
@@ -22,7 +22,15 @@ const DEFAULTS = {
     htmlBreaks: true,
 };
 
-const SAMPLE = '그녀가 고개를 끄덕였다. 창밖으로 비가 내리고 있었다. 그는 잠시 망설이다가 입을 열었다. 방 안은 조용했다. "알겠어. 그럼 내일 보자." 그는 문을 닫았다. *복도 끝에서 발소리가 멀어졌다. 그녀는 한참을 그 자리에 서 있었다.* 「정말… 가버렸네.」';
+const SAMPLE = '문이 열렸다.\n\n찬 바람이 들어왔다.\n\n커튼이 흔들렸다.\n\n주인은 닦던 찻잔을 내려놓고 벽에 걸린 시계를 힐끗 보았다. "아직 열려 있나요?" "그럼요. 창가 자리에 앉으세요." 손님은 젖은 우산을 접어 문 옆에 세워 두었다. 창밖으로는 비가 가늘게 내리고 있었고, 골목 끝 가로등이 하나둘 켜지는 중이었다. 그는 "금방 그치겠네." 하고 중얼거렸다.';
+
+const PARA_LEVELS = [
+    { chars: 0, label: '안 나눔' },
+    { chars: 150, label: '짧게' },
+    { chars: 250, label: '보통' },
+    { chars: 400, label: '길게' },
+    { chars: 600, label: '아주 길게' },
+];
 
 const ctx = () => SillyTavern.getContext();
 
@@ -39,7 +47,7 @@ function formatOptions() {
     return {
         dialogue: s.dialogue,
         dialogueGap: s.dialogueGap,
-        maxSentences: Number(s.maxSentences) || 0,
+        maxChars: PARA_LEVELS[Number(s.paraLength)]?.chars ?? 400,
         sentencePerLine: s.sentencePerLine,
         quotes: { double: s.quoteDouble, corner: s.quoteCorner, single: s.quoteSingle },
     };
@@ -480,11 +488,12 @@ const PANEL = `
 
       <div class="pb-section">
         <div class="pb-title">서술</div>
-        <div class="pb-slider-row">
-          <span>문단당 최대</span>
-          <input type="range" min="0" max="8" step="1" data-key="maxSentences">
+        <div class="pb-slider-row" title="이보다 긴 문단만 비슷한 길이로 나눠요. 짧은 문단은 그대로 둬요.">
+          <span>긴 문단 나누기</span>
+          <input type="range" min="0" max="4" step="1" data-key="paraLength">
           <span class="pb-badge" id="parabreak_max_val"></span>
         </div>
+        <small class="pb-note" id="parabreak_max_note"></small>
         <label class="checkbox_label"><input type="checkbox" data-key="sentencePerLine"><span>한 문단 안에서도 문장마다 줄바꿈</span></label>
       </div>
 
@@ -545,8 +554,9 @@ function syncPanel() {
             $(this).toggleClass('active', this.dataset.val === v);
         });
     });
-    const n = Number(s.maxSentences);
-    $('#parabreak_max_val').text(n === 0 ? '안 나눔' : `${n}문장`);
+    const lv = PARA_LEVELS[Number(s.paraLength)] ?? PARA_LEVELS[3];
+    $('#parabreak_max_val').text(lv.label);
+    $('#parabreak_max_note').text(lv.chars ? `${lv.chars}자 넘는 문단만 나눠요` : '문단은 그대로 두고 대사만 떼어요');
     $p.find('[data-needs]').toggleClass('pb-disabled', !s.dialogue);
     $p.toggleClass('pb-off', !s.auto);
     renderPreview();
