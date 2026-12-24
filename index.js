@@ -4,8 +4,11 @@ import { makeRecord, recordMatches, recordOriginal } from './undo.js';
 let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
+let saveLater = null; // SillyTavern's own delayed save: dropped when a normal save comes first
+import('../../../../script.js').then((m) => { saveLater = m.saveChatDebounced ?? null; }).catch(() => {});
+
 const MODULE = 'parabreak';
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -139,8 +142,8 @@ function restore(id) {
     return done;
 }
 
-function canRestore(id) {
-    const msg = ctx().chat[id];
+function canRestore(id, chat = ctx().chat) {
+    const msg = chat[id];
     const saved = msg?.extra?.[MODULE];
     const d = msg?.extra?.[DKEY];
     return recordMatches(saved, msg?.mes) || recordMatches(d, msg?.extra?.display_text);
@@ -159,13 +162,17 @@ function rerender(id, msg) {
     }
 }
 
-async function refresh(ids) {
+/** `soon`: SillyTavern saves the chat itself right after a reply, so do not upload the whole chat twice. */
+async function refresh(ids, soon = false) {
     const c = ctx();
     for (const id of ids) {
         if (document.querySelector(`#chat .mes[mesid="${id}"]`)) rerender(id, c.chat[id]);
     }
-    if (ids.length) await (c.saveChat ?? c.saveChatConditional)?.();
-    syncButtons();
+    if (ids.length) {
+        if (soon && saveLater) saveLater();
+        else await (c.saveChat ?? c.saveChatConditional)?.();
+    }
+    syncButtons(ids);
 }
 
 let lastError = 0;
@@ -199,7 +206,7 @@ async function onRendered(id) {
     try {
         const changed = applyTo(id) || pending.has(id);
         pending.delete(id);
-        if (changed) await refresh([id]);
+        if (changed) await refresh([id], true);
     } catch (err) {
         reportError(err);
     }
@@ -416,8 +423,11 @@ async function applyAll(undo = false, range = settings().bulkRange) {
 
 // ---------- message button ----------
 
-function syncButtons() {
-    document.querySelectorAll('#chat .mes').forEach((el) => {
+/** All messages on screen, or only the given ones. */
+function syncButtons(ids = null) {
+    const { chat } = ctx();
+    const rows = ids?.length < 20 ? ids.map((id) => document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean) : document.querySelectorAll('#chat .mes');
+    rows.forEach((el) => {
         let btn = el.querySelector('.parabreak_mes_btn');
         if (!btn) {
             const box = el.querySelector('.extraMesButtons');
@@ -426,10 +436,11 @@ function syncButtons() {
             box.prepend(btn);
         }
         const id = Number(el.getAttribute('mesid'));
-        const undo = canRestore(id);
+        const undo = canRestore(id, chat);
         btn.classList.toggle('fa-paragraph', !undo);
         btn.classList.toggle('fa-rotate-left', undo);
-        btn.title = undo ? '문단 정리 되돌리기' : '문단 정리';
+        const title = undo ? '문단 정리 되돌리기' : '문단 정리';
+        if (btn.title !== title) btn.title = title;
     });
 }
 
@@ -658,7 +669,7 @@ function init() {
     eventSource.on(eventTypes.USER_MESSAGE_RENDERED, onRendered);
     eventSource.on(eventTypes.MESSAGE_UPDATED, onUpdated);
     for (const ev of [eventTypes.CHAT_CHANGED, eventTypes.MORE_MESSAGES_LOADED, eventTypes.MESSAGE_SWIPED, eventTypes.MESSAGE_UPDATED]) {
-        if (ev) eventSource.on(ev, () => setTimeout(syncButtons, 0));
+        if (ev) eventSource.on(ev, () => setTimeout(syncButtons, 0)); // no ids: the whole screen
     }
 }
 
