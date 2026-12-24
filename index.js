@@ -8,7 +8,7 @@ let saveLater = null; // SillyTavern's own delayed save: dropped when a normal s
 import('../../../../script.js').then((m) => { saveLater = m.saveChatDebounced ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.3.2';
+const VERSION = '1.3.3';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {

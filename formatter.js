@@ -11,6 +11,11 @@ const P_CLOSE = '\uE001';
 const TOKEN_RE = /\uE000(\d+)\uE001/g;
 const ABBREV_RE = /(?:^|\s)(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc|e\.g|i\.e|No)\.$/i;
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+// A quote in the middle of a sentence is not cut out of it.
+// Before the quote: did the narration finish its sentence? (\uE001 = a protected piece)
+const SENTENCE_DONE_RE = /[.!?\u2026~\u2014\u3002\uFF01\uFF1F\uE001][)\]"'\u201D\u2019\u300D\u300F\uFF09]*$/;
+// After the quote: "가자." 하고 말했다 / "Go!" he said
+const GOES_ON_RE = /^(?:[a-z]|[,，、]|하고|하며|하면서|하자|하던|하는 (?:말|소리|목소리|대답|물음|외침|생각)|라고|라며|라면서|라는|라던|이라[고는며던면]|[고며는란]\s|했[다고지으는])/;
 
 export const DEFAULT_FORMAT_OPTIONS = {
     dialogue: true,          // put dialogue on its own line
@@ -230,13 +235,15 @@ function splitProseLine(line, opts, protect) {
                 const quotative = after && /^[라하고며는이를을와과란도만의냐]/.test(after);
                 const glued = (before && WORD_CHAR_RE.test(before)) || (after && WORD_CHAR_RE.test(after));
                 const inline = glued && (!isSentence || quotative);
-                if (inline || !opts.dialogue) {
+                const lead = narrBuf.replace(/[\s*_]+$/, '');
+                const midSentence = lead.trim() !== '' && !SENTENCE_DONE_RE.test(lead);
+                if (inline || midSentence || !opts.dialogue) {
                     narrBuf += protect(span); // keep inside narration, shield from sentence split
                 } else {
                     if (narrBuf.trim()) segs.push({ kind: 'narr', text: narrBuf.trim() });
                     narrBuf = '';
                     const inner = span.slice(1, -1).trim();
-                    segs.push({ kind: 'dlg', text: span, attachNext: /[,，、]$/.test(inner) });
+                    segs.push({ kind: 'dlg', text: span, attachNext: /[,，、]$/.test(inner) || GOES_ON_RE.test(line.slice(close + 1).replace(/^[\s*_]+/, '')) });
                 }
                 i = close + 1;
                 continue;
