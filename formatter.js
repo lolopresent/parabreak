@@ -22,10 +22,25 @@ export const DEFAULT_FORMAT_OPTIONS = {
     dialogueGap: 'para',     // 'para' (blank line) | 'line' (single newline)
     maxChars: 400,           // split only narration paragraphs longer than this (chars), 0 = off
     sentencePerLine: false,  // each narration sentence on its own line
+    join: false,             // put chopped-up narration (one short sentence per paragraph) back together
+    tidy: false,             // repair symbols and spacing: the only option that changes characters
     quotes: { double: true, corner: true, single: false },
 };
 
 export function formatText(input, userOpts = {}) {
+    let out = formatOnce(input, userOpts);
+    // Joining and splitting can each make room for the other. Settle here, so formatting twice changes nothing.
+    if (userOpts.join || userOpts.tidy) {
+        for (let guard = 0; guard < 6; guard++) {
+            const next = formatOnce(out, userOpts);
+            if (next === out) break;
+            out = next;
+        }
+    }
+    return out;
+}
+
+function formatOnce(input, userOpts) {
     if (typeof input !== 'string' || !input.trim()) return input;
     const opts = { ...DEFAULT_FORMAT_OPTIONS, ...userOpts, quotes: { ...DEFAULT_FORMAT_OPTIONS.quotes, ...(userOpts.quotes || {}) } };
 
@@ -56,6 +71,8 @@ export function formatText(input, userOpts = {}) {
         return false;
     };
 
+    if (opts.tidy) text = tidyText(text);
+
     // 2. Build a flat item list: { text, kind } with separators between items.
     const items = [];
     const seps = []; // seps[i] = separator before items[i] (i > 0)
@@ -66,7 +83,13 @@ export function formatText(input, userOpts = {}) {
         pendingSep = null;
     };
 
-    const lines = text.split('\n');
+    const isKeep = (line) => {
+        const raw = line.replace(TOKEN_RE, (_, n) => store[Number(n)]);
+        const tagLine = /^\s*</.test(raw) && !looksProse(raw); // e.g. <div class="row">HP: 10</div>
+        return tagLine || (!/^\s*</.test(raw) && isKeepLine(raw)) || isBlockToken(line) || /^( {2,}|\t)\S/.test(line);
+    };
+    let lines = text.split('\n');
+    if (opts.join && !opts.sentencePerLine) lines = joinChopped(lines, opts, isKeep);
     let blankRun = false;
     for (const rawLine of lines) {
         const line = rawLine.replace(/[ \t]+$/, '');
@@ -77,10 +100,7 @@ export function formatText(input, userOpts = {}) {
         const lineSep = blankRun ? 'para' : 'line';
         blankRun = false;
 
-        const raw = line.replace(TOKEN_RE, (_, n) => store[Number(n)]);
-        const tagLine = /^\s*</.test(raw) && !looksProse(raw); // e.g. <div class="row">HP: 10</div>
-        const keep = tagLine || (!/^\s*</.test(raw) && isKeepLine(raw)) || isBlockToken(line) || /^( {2,}|\t)\S/.test(line);
-        if (keep) {
+        if (isKeep(line)) {
             push(line, 'keep', lineSep);
             continue;
         }
@@ -116,6 +136,66 @@ export function formatText(input, userOpts = {}) {
         out = out.replace(TOKEN_RE, (_, n) => store[Number(n)]);
     }
     return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const ANY_QUOTE_RE = /["\u201C\u201D\u300C\u300D\u300E\u300F]/;
+
+/** Neighbouring paragraphs that are only one or two short sentences become one paragraph. */
+function joinChopped(lines, opts, isKeep) {
+    const limit = Math.min(250, opts.maxChars > 0 ? opts.maxChars : 250);
+    // Data ("HP: 10"), titles without a full stop, dialogue and lines with tags are left as they are.
+    const chopped = (line) => {
+        const t = line.trim();
+        return t.length <= 90 && !t.includes(P_OPEN) && !ANY_QUOTE_RE.test(t) && !/^['\u2018]/.test(t)
+            && !KV_LINE.test(t) && SENTENCE_DONE_RE.test(t.replace(/[*_]+$/, '')) && !isKeep(line) && splitSentences(t).length <= 2;
+    };
+    const out = [];
+    let run = -1; // index in `out` of the paragraph being filled
+    let blanks = [];
+    for (const line of lines) {
+        if (!line.trim()) {
+            blanks.push(line);
+            continue;
+        }
+        const ok = chopped(line);
+        if (ok && run >= 0 && out[run].length + 1 + line.trim().length <= limit) {
+            const glue = /[\u3002\uFF01\uFF1F]$/.test(out[run]) ? '' : ' ';
+            out[run] += glue + line.trim();
+            blanks = [];
+            continue;
+        }
+        out.push(...blanks, line.replace(/[ \t]+$/, ''));
+        blanks = [];
+        run = ok ? out.length - 1 : -1;
+    }
+    return [...out, ...blanks];
+}
+
+/** Doubled punctuation, stray spaces and emphasis marks that have no partner. */
+function tidyText(text) {
+    return text.split(/(\n[ \t]*\n)/).map((block) => {
+        if (!block.trim() || block.split('\n').some((l) => isKeepLine(l) || /^( {2,}|\t)\S/.test(l))) return block;
+        const b = block
+            .replace(/\u2026{2,}/g, '\u2026')
+            .replace(/\.{4,}/g, '...')
+            .replace(/([!\uFF01])\1{2,}/g, '$1$1')
+            .replace(/([?\uFF1F])\1{2,}/g, '$1$1')
+            .replace(/~{3,}/g, '~')
+            .replace(/(\S) {2,}(?=\S)/g, '$1 ')
+            .replace(/([\p{L}\p{N}]) +(?=[,.!?](?:\s|$))/gu, '$1');
+        return dropLoneMark(dropLoneMark(b, /(?<![\\*])\*\*(?!\*)/g), /(?<![\\*])\*(?!\*)/g);
+    }).join('');
+}
+
+function dropLoneMark(text, re) {
+    const marks = [...text.matchAll(re)].filter((m) => {
+        const before = text[m.index - 1] ?? ' ';
+        const after = text[m.index + m[0].length] ?? ' ';
+        return !(/\s/.test(before) && /\s/.test(after)); // "5 * 3"
+    });
+    if (marks.length % 2 === 0) return text;
+    const last = marks[marks.length - 1];
+    return text.slice(0, last.index) + text.slice(last.index + last[0].length);
 }
 
 const HTML_TAGS = new Set(('a abbr address article aside audio b bdi bdo blockquote body button canvas caption center cite code col colgroup data dd del details dfn dialog div dl dt em fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hgroup html i iframe ins kbd label legend li main mark marquee menu meter nav noscript object ol optgroup option output p picture pre progress q rp rt ruby s samp script section select small span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr tt u ul var video').split(' '));

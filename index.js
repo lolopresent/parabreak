@@ -8,7 +8,7 @@ let saveLater = null; // SillyTavern's own delayed save: dropped when a normal s
 import('../../../../script.js').then((m) => { saveLater = m.saveChatDebounced ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.3.3';
+const VERSION = '1.4.0';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -18,6 +18,9 @@ const DEFAULTS = {
     dialogueGap: DEFAULT_FORMAT_OPTIONS.dialogueGap,
     paraLength: 3, // index into PARA_LEVELS
     sentencePerLine: DEFAULT_FORMAT_OPTIONS.sentencePerLine,
+    join: true,
+    tidy: false,
+    viewOnly: false,
     quoteDouble: true,
     quoteCorner: true,
     quoteSingle: false,
@@ -26,6 +29,17 @@ const DEFAULTS = {
 };
 
 const SAMPLE = '문이 열렸다.\n\n찬 바람이 들어왔다.\n\n커튼이 흔들렸다.\n\n주인은 닦던 찻잔을 내려놓고 벽에 걸린 시계를 힐끗 보았다. "아직 열려 있나요?" "그럼요. 창가 자리에 앉으세요." 손님은 젖은 우산을 접어 문 옆에 세워 두었다. 창밖으로는 비가 가늘게 내리고 있었고, 골목 끝 가로등이 하나둘 켜지는 중이었다. 그는 "금방 그치겠네." 하고 중얼거렸다.';
+
+// One tap sets these together. `null` in the panel = settings the user mixed on their own.
+const STYLES = {
+    novel: { name: '소설처럼', desc: '끊긴 글은 잇고 긴 글은 나눠요', set: { dialogue: true, dialogueGap: 'para', join: true, paraLength: 3, sentencePerLine: false } },
+    chat: { name: '채팅처럼', desc: '대사도 서술도 짧게 나눠요', set: { dialogue: true, dialogueGap: 'para', join: false, paraLength: 1, sentencePerLine: false } },
+    minimal: { name: '최소한만', desc: '대사만 따로 두고 끝이에요', set: { dialogue: true, dialogueGap: 'para', join: false, paraLength: 0, sentencePerLine: false } },
+};
+const styleOf = (s) => Object.keys(STYLES).find((k) => Object.entries(STYLES[k].set).every(([key, v]) => s[key] === v)) ?? null;
+
+// Settings a character can have of its own. The rest is shared.
+const PER_CHAR = ['auto', 'dialogue', 'dialogueGap', 'paraLength', 'sentencePerLine', 'join', 'tidy', 'quoteDouble', 'quoteCorner', 'quoteSingle'];
 
 const PARA_LEVELS = [
     { chars: 0, label: '안 나눔' },
@@ -41,17 +55,42 @@ function settings() {
     const { extensionSettings } = ctx();
     if (!extensionSettings[MODULE]) extensionSettings[MODULE] = structuredClone(DEFAULTS);
     const s = extensionSettings[MODULE];
+    if (!Object.hasOwn(s, 'join')) s.join = false; // from before 1.4: keep what the user is used to
+    s.perChar ??= {};
     for (const k of Object.keys(DEFAULTS)) if (!Object.hasOwn(s, k)) s[k] = DEFAULTS[k];
     return s;
 }
 
-function formatOptions() {
+/** Who the open chat is with: { key, name }, or null when no chat is open. */
+function who() {
+    const c = ctx();
+    if (c.groupId) return { key: `group:${c.groupId}`, name: c.groups?.find((g) => g.id === c.groupId)?.name || '이 그룹' };
+    const ch = c.characters?.[c.characterId];
+    return ch?.avatar ? { key: ch.avatar, name: ch.name || '이 캐릭터' } : null;
+}
+
+/** Settings as they apply to the open chat. */
+function active() {
     const s = settings();
+    const own = s.perChar[who()?.key];
+    return own ? { ...s, ...own } : s;
+}
+
+function setOption(key, value) {
+    const s = settings();
+    const own = PER_CHAR.includes(key) ? s.perChar[who()?.key] : null;
+    (own ?? s)[key] = value;
+}
+
+function formatOptions() {
+    const s = active();
     return {
         dialogue: s.dialogue,
         dialogueGap: s.dialogueGap,
         maxChars: PARA_LEVELS[Number(s.paraLength)]?.chars ?? 400,
         sentencePerLine: s.sentencePerLine,
+        join: s.join,
+        tidy: s.tidy,
         quotes: { double: s.quoteDouble, corner: s.quoteCorner, single: s.quoteSingle },
     };
 }
@@ -138,6 +177,7 @@ function restore(id) {
         done = true;
     }
     delete msg.extra[DKEY];
+    delete msg.extra[VIEW];
     if (done) msg.extra[OFF] = true;
     return done;
 }
@@ -147,6 +187,12 @@ function canRestore(id, chat = ctx().chat) {
     const saved = msg?.extra?.[MODULE];
     const d = msg?.extra?.[DKEY];
     return recordMatches(saved, msg?.mes) || recordMatches(d, msg?.extra?.display_text);
+}
+
+/** Is this message formatted now, in either way? Then the button offers to undo it. */
+function canUndo(id, chat = ctx().chat) {
+    if (canRestore(id, chat)) return true;
+    return settings().viewOnly && !!chat[id] && wantsView(chat[id]);
 }
 
 function rerender(id, msg) {
@@ -189,7 +235,7 @@ const pending = new Set();
 
 // Before render: fix the stored text so the first paint is already formatted.
 function onReceived(id) {
-    if (!settings().auto) return;
+    if (!active().auto || settings().viewOnly) return;
     id = Number(id);
     try {
         if (eligible(ctx().chat[id]) && applyTo(id)) pending.add(id);
@@ -200,8 +246,9 @@ function onReceived(id) {
 
 // After render (also after streaming): make sure the screen shows the formatted text.
 async function onRendered(id) {
-    if (!settings().auto) return;
     id = Number(id);
+    if (settings().viewOnly) return void paintView([id]);
+    if (!active().auto) return;
     if (!eligible(ctx().chat[id])) return;
     try {
         const changed = applyTo(id) || pending.has(id);
@@ -214,8 +261,9 @@ async function onRendered(id) {
 
 // Translators that finish later (or a user edit): format the shown translation.
 async function onUpdated(id) {
-    if (!settings().auto || busy) return;
     id = Number(id);
+    if (settings().viewOnly) return void paintView([id]);
+    if (!active().auto || busy) return;
     const msg = ctx().chat[id];
     if (!eligible(msg)) return;
     try {
@@ -305,8 +353,8 @@ function watchChat() {
     const chatEl = document.getElementById('chat');
     if (!chatEl || typeof MutationObserver === 'undefined') return;
     const obs = new MutationObserver((records) => {
-        const st = settings();
-        if (!st.auto && !st.htmlBreaks) return;
+        const st = active();
+        if (!st.auto && !st.htmlBreaks && !st.viewOnly) return;
         const touched = new Set();
         for (const r of records) {
             const own = r.target?.closest?.('.mes');
@@ -320,7 +368,7 @@ function watchChat() {
         for (const mes of touched) {
             if (st.htmlBreaks) fixHtmlBreaks(mes.querySelector('.mes_text'));
             const id = Number(mes.getAttribute('mesid'));
-            if (st.auto && !Number.isNaN(id)) watchQueue.add(id);
+            if ((st.auto || st.viewOnly) && !Number.isNaN(id) && !(st.viewOnly && isPainted(mes, id))) watchQueue.add(id);
         }
         if (watchQueue.size && !watchTimer) {
             watchTimer = setTimeout(async () => {
@@ -328,6 +376,7 @@ function watchChat() {
                 const ids = [...watchQueue];
                 watchQueue.clear();
                 if (busy) return;
+                if (settings().viewOnly) return void paintView(ids);
                 const { chat } = ctx();
                 const changed = ids.filter((id) => {
                     const msg = chat[id];
@@ -355,7 +404,18 @@ async function toggleMessage(id) {
     if (busy) return;
     busy = true;
     try {
-        const undo = canRestore(id);
+        const undo = canUndo(id);
+        const msg = ctx().chat[id];
+        if (settings().viewOnly && msg && !canRestore(id)) {
+            msg.extra = msg.extra || {};
+            msg.extra[VIEW] = !undo;
+            await paintView([id], true);
+            const p = painted.get(document.querySelector(`#chat .mes[mesid="${id}"] .mes_text`));
+            if (!undo && p?.src === p?.out) toastr.info(explainUnchanged(sourceOf(msg)), '문단 정리');
+            if (saveLater) saveLater();
+            else await (ctx().saveChat ?? ctx().saveChatConditional)?.();
+            return;
+        }
         const changed = undo ? restore(id) : applyTo(id);
         if (changed) {
             await refresh([id]);
@@ -406,10 +466,16 @@ async function applyAll(undo = false, range = settings().bulkRange) {
         for (let k = 0; k < ids.length; k++) {
             const id = ids[k];
             const msg = chat[id];
-            if (undo ? restore(id) : eligibleBase(msg) && applyTo(id)) changed.push(id);
+            if (settings().viewOnly && msg && !(undo && canRestore(id, chat))) {
+                if (!eligibleBase(msg) || wantsView(msg) === !undo) continue;
+                msg.extra = msg.extra || {};
+                msg.extra[VIEW] = !undo;
+                changed.push(id);
+            } else if (undo ? restore(id) : eligibleBase(msg) && applyTo(id)) changed.push(id);
             if (k % 150 === 149) await new Promise((r) => setTimeout(r, 0)); // keep the page responsive
         }
         await refresh(changed);
+        if (settings().viewOnly) await paintView(onScreen(), true);
     } catch (err) {
         reportError(err);
     } finally {
@@ -419,6 +485,75 @@ async function applyAll(undo = false, range = settings().bulkRange) {
     const where = RANGE_LABEL[range] ?? '';
     toastr.success(changed.length ? `${where}에서 ${changed.length}개를 ${undo ? '되돌렸어요' : '정리했어요'}.` : `${where}에 ${undo ? '되돌릴' : '정리할'} 메시지가 없어요.`, '문단 정리');
     return changed.length;
+}
+
+// ---------- only on screen ----------
+// The chat file and what the AI reads stay as they were; just the picture on screen is formatted.
+
+const VIEW = `${MODULE}_view`; // the user's own choice for one message in this mode: true / false
+const painted = new WeakMap(); // .mes_text → { src, out, first, tries }
+
+const wantsView = (msg) => eligibleBase(msg) && (msg.extra?.[VIEW] ?? (active().auto && !msg.extra?.[OFF]));
+const sourceOf = (msg) => String(msg.extra?.display_text ?? msg.mes);
+
+function isPainted(mes, id) {
+    const el = mes.querySelector('.mes_text');
+    const p = painted.get(el);
+    const msg = ctx().chat[id];
+    return !!p && !!msg && p.src === sourceOf(msg) && p.first === el.firstChild;
+}
+
+/** Someone else draws in this message (cards, frames) or it is being edited: hands off. */
+function isBusyElement(el, src) {
+    return !!el.querySelector('iframe, textarea') || /```[^\n]*\n\s*<|<body[\s>]|<script/i.test(src);
+}
+
+function isStreaming(id) {
+    const c = ctx();
+    return id === c.chat.length - 1 && !!c.streamingProcessor && !c.streamingProcessor.isFinished && !c.streamingProcessor.isStopped;
+}
+
+async function paintView(ids, force = false) {
+    const c = ctx();
+    const chat = c.chat;
+    let last = performance.now();
+    for (const id of ids) {
+        const msg = chat[id];
+        const mes = document.querySelector(`#chat .mes[mesid="${id}"]`);
+        const el = mes?.querySelector('.mes_text');
+        if (!el || !msg || typeof msg.mes !== 'string' || isStreaming(id)) continue;
+        if (!force && isPainted(mes, id)) continue;
+        const src = sourceOf(msg);
+        const before = painted.get(el);
+        const out = settings().viewOnly && wantsView(msg) ? formatText(src, formatOptions()) : src;
+        // Never painted and nothing to change: leave SillyTavern's own drawing.
+        if (out === src && (!before || before.out === before.src)) {
+            painted.set(el, { src, out, first: el.firstChild, tries: 0 });
+            continue;
+        }
+        if (isBusyElement(el, src)) continue;
+        // Another extension may keep redrawing the same text. Give in after a few rounds instead of fighting.
+        const tries = !force && before?.src === src ? before.tries + 1 : 0;
+        if (tries > 3) continue;
+        rerender(id, out === src ? msg : { ...msg, mes: out, extra: { ...msg.extra, display_text: out } });
+        if (settings().htmlBreaks) fixHtmlBreaks(el);
+        painted.set(el, { src, out, first: el.firstChild, tries });
+        if (performance.now() - last > 12) { // long chats: let the page breathe
+            await new Promise((r) => setTimeout(r, 0));
+            if (ctx().chat !== chat) return;
+            last = performance.now();
+        }
+    }
+    syncButtons(ids);
+}
+
+const onScreen = () => rangeIds('screen').reverse(); // newest first: that is what the user is looking at
+
+/** Settings changed: redraw what this mode has drawn. */
+let repaintTimer = null;
+function repaintSoon() {
+    clearTimeout(repaintTimer);
+    repaintTimer = setTimeout(() => paintView(onScreen(), true).catch(reportError), 200);
 }
 
 // ---------- message button ----------
@@ -436,7 +571,7 @@ function syncButtons(ids = null) {
             box.prepend(btn);
         }
         const id = Number(el.getAttribute('mesid'));
-        const undo = canRestore(id, chat);
+        const undo = canUndo(id, chat);
         btn.classList.toggle('fa-paragraph', !undo);
         btn.classList.toggle('fa-rotate-left', undo);
         const title = undo ? '문단 정리 되돌리기' : '문단 정리';
@@ -477,42 +612,65 @@ const PANEL = `
         <span class="pb-row-text"><b>자동 정리</b><small>새 답변이 오면 바로 정리해요</small></span>
         <input type="checkbox" data-key="auto">
       </label>
-      <label class="checkbox_label pb-sub"><input type="checkbox" data-key="applyUser"><span>내 메시지도 정리</span></label>
-      <label class="checkbox_label pb-sub" title="&lt;div&gt; 같은 HTML 안의 글은 실리태번이 줄바꿈을 지워서 보여줘요. 켜 두면 화면에서 줄바꿈·대사 줄·*기울임*을 살려요. 자동 정리를 꺼도 따로 동작해요."><input type="checkbox" data-key="htmlBreaks"><span>HTML 안 글도 줄바꿈 보이기</span></label>
-
-      <div class="pb-section">
-        <div class="pb-title">대사</div>
-        <label class="checkbox_label"><input type="checkbox" data-key="dialogue"><span>대사를 따로 줄에 두기</span></label>
-        <div class="pb-indent" data-needs="dialogue">
-          <div class="pb-seg" data-key="dialogueGap">
-            <button type="button" data-val="para">빈 줄 띄우기</button>
-            <button type="button" data-val="line">줄만 바꾸기</button>
-          </div>
-          <div class="pb-chips">
-            <span class="pb-chip-label">대사로 볼 따옴표</span>
-            <label class="pb-chip"><input type="checkbox" data-key="quoteDouble"><span>"…" “…”</span></label>
-            <label class="pb-chip"><input type="checkbox" data-key="quoteCorner"><span>「…」『…』</span></label>
-            <label class="pb-chip"><input type="checkbox" data-key="quoteSingle"><span>'…' ‘…’</span></label>
-          </div>
-        </div>
+      <div class="pb-styles" role="radiogroup" aria-label="정리 스타일">
+        ${Object.entries(STYLES).map(([k, v]) => `<button type="button" class="pb-style" role="radio" data-style="${k}">
+          <span class="pb-art pb-art-${k}" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <b>${v.name}</b><small>${v.desc}</small>
+        </button>`).join('')}
       </div>
+      <small class="pb-custom">직접 맞춘 설정을 쓰는 중이에요. 위에서 고르면 바뀌어요.</small>
+
+      <label class="pb-char">
+        <i class="fa-solid fa-user-pen"></i>
+        <span class="pb-row-text"><b></b><small></small></span>
+        <input type="checkbox" id="parabreak_own">
+      </label>
 
       <div class="pb-section">
-        <div class="pb-title">서술</div>
-        <div class="pb-slider-row" title="이보다 긴 문단만 비슷한 길이로 나눠요. 짧은 문단은 그대로 둬요.">
-          <span>긴 문단 나누기</span>
-          <input type="range" min="0" max="4" step="1" data-key="paraLength">
-          <span class="pb-badge" id="parabreak_max_val"></span>
-        </div>
-        <small class="pb-note" id="parabreak_max_note"></small>
-        <label class="checkbox_label"><input type="checkbox" data-key="sentencePerLine"><span>한 문단 안에서도 문장마다 줄바꿈</span></label>
-      </div>
-
-      <div class="pb-section">
-        <div class="pb-title">미리보기 <small>예문을 고쳐서 확인해 보세요</small></div>
-        <textarea id="parabreak_sample" class="text_pole pb-sample" rows="3"></textarea>
+        <div class="pb-title pb-title-row">미리보기 <button type="button" id="parabreak_edit" aria-expanded="false"><i class="fa-solid fa-pen"></i> 예문 바꾸기</button></div>
+        <textarea id="parabreak_sample" class="text_pole pb-sample" rows="4" hidden></textarea>
         <div id="parabreak_preview" class="pb-preview mes_text"></div>
       </div>
+
+      <details class="pb-more">
+        <summary><i class="fa-solid fa-sliders"></i> 자세히 <i class="fa-solid fa-chevron-down pb-arrow"></i></summary>
+        <div class="pb-more-body">
+          <div class="pb-group">
+            <div class="pb-title">대사</div>
+            <label class="checkbox_label"><input type="checkbox" data-key="dialogue"><span>대사를 따로 줄에 두기</span></label>
+            <div class="pb-indent" data-needs="dialogue">
+              <div class="pb-seg" data-key="dialogueGap">
+                <button type="button" data-val="para">빈 줄 띄우기</button>
+                <button type="button" data-val="line">줄만 바꾸기</button>
+              </div>
+              <div class="pb-chips">
+                <span class="pb-chip-label">대사로 볼 따옴표</span>
+                <label class="pb-chip"><input type="checkbox" data-key="quoteDouble"><span>"…" “…”</span></label>
+                <label class="pb-chip"><input type="checkbox" data-key="quoteCorner"><span>「…」『…』</span></label>
+                <label class="pb-chip"><input type="checkbox" data-key="quoteSingle"><span>'…' ‘…’</span></label>
+              </div>
+            </div>
+          </div>
+          <div class="pb-group">
+            <div class="pb-title">서술</div>
+            <label class="checkbox_label" data-blocked="sentencePerLine"><input type="checkbox" data-key="join"><span>뚝뚝 끊긴 짧은 문단 잇기</span></label>
+            <label class="checkbox_label"><input type="checkbox" data-key="sentencePerLine"><span>문장마다 줄바꿈</span></label>
+            <div class="pb-slider-row">
+              <span>긴 문단 나누기</span>
+              <input type="range" min="0" max="4" step="1" data-key="paraLength" aria-label="긴 문단 나누기">
+              <span class="pb-badge" id="parabreak_max_val"></span>
+            </div>
+            <small class="pb-note" id="parabreak_max_note"></small>
+          </div>
+          <div class="pb-group">
+            <div class="pb-title">그 밖에</div>
+            <label class="checkbox_label pb-opt"><input type="checkbox" data-key="tidy"><span>기호 다듬기<small>짝 없는 *, 겹친 ……·!!!!, 띄어쓰기를 고쳐요</small></span></label>
+            <label class="checkbox_label pb-opt"><input type="checkbox" data-key="viewOnly"><span>화면에서만 정리<small>저장된 채팅과 AI가 읽는 글은 원문 그대로예요</small></span></label>
+            <label class="checkbox_label"><input type="checkbox" data-key="applyUser"><span>내 메시지도 정리</span></label>
+            <label class="checkbox_label"><input type="checkbox" data-key="htmlBreaks"><span>HTML 안 글도 줄바꿈 보이기</span></label>
+          </div>
+        </div>
+      </details>
 
       <div class="pb-section">
         <div class="pb-title">지난 메시지</div>
@@ -551,7 +709,7 @@ function renderPreview() {
 }
 
 function syncPanel() {
-    const s = settings();
+    const s = active();
     const $p = $('#parabreak_settings');
     $p.find('input[type=checkbox][data-key]').each(function () {
         this.checked = !!s[this.dataset.key];
@@ -569,6 +727,18 @@ function syncPanel() {
     $('#parabreak_max_val').text(lv.label);
     $('#parabreak_max_note').text(lv.chars ? `${lv.chars}자 넘는 문단만 나눠요` : '문단은 그대로 두고 대사만 떼어요');
     $p.find('[data-needs]').toggleClass('pb-disabled', !s.dialogue);
+    $p.find('[data-blocked]').toggleClass('pb-disabled', !!s.sentencePerLine);
+    const style = styleOf(s);
+    $p.find('.pb-style').each(function () {
+        $(this).toggleClass('active', this.dataset.style === style).attr('aria-checked', String(this.dataset.style === style));
+    });
+    $p.find('.pb-custom').toggle(!style);
+    const now = who();
+    const own = !!now && !!settings().perChar[now.key];
+    $p.find('.pb-char').toggle(!!now).toggleClass('on', own);
+    $p.find('.pb-char b').text(now ? `${now.name}만 따로` : '');
+    $p.find('.pb-char small').text(own ? '여기서 바꾸는 건 이 봇에만 적용돼요' : '켜면 이 봇의 설정을 따로 기억해요');
+    $('#parabreak_own').prop('checked', own);
     $p.toggleClass('pb-off', !s.auto);
     renderPreview();
 }
@@ -578,11 +748,13 @@ function bindPanel() {
     const save = () => {
         ctx().saveSettingsDebounced();
         syncPanel();
+        if (s.viewOnly) repaintSoon();
     };
     const $p = $('#parabreak_settings');
     $p.on('change', 'input[type=checkbox][data-key]', function () {
-        s[this.dataset.key] = this.checked;
+        setOption(this.dataset.key, this.checked);
         save();
+        if (this.dataset.key === 'viewOnly' && !this.checked) repaintSoon(); // back to the original drawing
         if (this.dataset.key === 'htmlBreaks') {
             const c = ctx();
             document.querySelectorAll('#chat .mes[mesid]').forEach((el) => {
@@ -590,15 +762,33 @@ function bindPanel() {
                 if (c.chat[id]) rerender(id, c.chat[id]);
                 if (s.htmlBreaks) fixHtmlBreaks(el.querySelector('.mes_text'));
             });
+            if (s.viewOnly) repaintSoon();
         }
     });
     $p.on('input', 'input[type=range][data-key]', function () {
-        s[this.dataset.key] = Number(this.value);
+        setOption(this.dataset.key, Number(this.value));
         save();
     });
     $p.on('click', '.pb-seg button', function () {
-        s[$(this).closest('.pb-seg').data('key')] = this.dataset.val;
+        setOption($(this).closest('.pb-seg').data('key'), this.dataset.val);
         save();
+    });
+    $p.on('click', '.pb-style', function () {
+        for (const [k, v] of Object.entries(STYLES[this.dataset.style].set)) setOption(k, v);
+        save();
+    });
+    $('#parabreak_own').on('change', function () {
+        const key = who()?.key;
+        if (!key) return;
+        if (this.checked) s.perChar[key] = Object.fromEntries(PER_CHAR.map((k) => [k, s[k]]));
+        else delete s.perChar[key];
+        save();
+    });
+    $('#parabreak_edit').on('click', function () {
+        const box = document.getElementById('parabreak_sample');
+        box.hidden = !box.hidden;
+        this.setAttribute('aria-expanded', String(!box.hidden));
+        if (!box.hidden) box.focus();
     });
     $('#parabreak_sample').val(SAMPLE).on('input', renderPreview);
     $('#parabreak_range').val(String(s.bulkRange)).on('change', function () {
@@ -630,6 +820,7 @@ function registerCommand() {
             try {
                 const changed = applyTo(id);
                 if (changed) await refresh([id]);
+                if (changed && settings().viewOnly) await paintView([id], true);
                 return changed ? '1' : '0';
             } finally {
                 busy = false;
@@ -663,6 +854,10 @@ function init() {
 
     const { eventSource } = ctx();
     const eventTypes = ctx().eventTypes ?? ctx().event_types;
+    eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        syncPanel(); // the settings on show may belong to another character now
+        if (settings().viewOnly) paintView(onScreen()).catch(reportError);
+    });
     eventSource.on(eventTypes.MESSAGE_RECEIVED, onReceived);
     eventSource.on(eventTypes.MESSAGE_SENT, onReceived);
     eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, onRendered);
