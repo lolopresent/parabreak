@@ -5,7 +5,7 @@ let getStringHash = null;
 import('../../../utils.js').then((m) => { getStringHash = m.getStringHash ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {

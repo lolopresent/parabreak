@@ -21,7 +21,7 @@
     padding: 8px 10px;
     border: 1px solid var(--SmartThemeBorderColor);
     border-radius: 10px;
-    background: var(--black30a, rgba(0, 0, 0, 0.15));
+    background: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
     cursor: pointer;
 }
 
