@@ -8,7 +8,7 @@ let saveLater = null; // SillyTavern's own delayed save: dropped when a normal s
 import('../../../../script.js').then((m) => { saveLater = m.saveChatDebounced ?? null; }).catch(() => {});
 
 const MODULE = 'parabreak';
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const LOG = '[parabreak]';
 
 const DEFAULTS = {
@@ -28,13 +28,13 @@ const DEFAULTS = {
     htmlBreaks: true,
 };
 
-const SAMPLE = '문이 열렸다.\n\n찬 바람이 들어왔다.\n\n커튼이 흔들렸다.\n\n주인은 닦던 찻잔을 내려놓고 벽에 걸린 시계를 힐끗 보았다. "아직 열려 있나요?" "그럼요. 창가 자리에 앉으세요." 손님은 젖은 우산을 접어 문 옆에 세워 두었다. 창밖으로는 비가 가늘게 내리고 있었고, 골목 끝 가로등이 하나둘 켜지는 중이었다. 그는 "금방 그치겠네." 하고 중얼거렸다.';
+const SAMPLE = '주인은 닦던 찻잔을 내려놓고 벽에 걸린 시계를 힐끗 보았다. "아직 열려 있나요?" "그럼요. 창가 자리에 앉으세요." 손님은 젖은 우산을 접어 문 옆에 세워 두었다. 창밖으로는 비가 가늘게 내리고 있었고, 골목 끝 가로등이 하나둘 켜지는 중이었다. 그는 "금방 그치겠네." 하고 중얼거렸다.';
 
 // One tap sets these together. `null` in the panel = settings the user mixed on their own.
 const STYLES = {
     novel: { name: '소설처럼', desc: '끊긴 글은 잇고 긴 글은 나눠요', set: { dialogue: true, dialogueGap: 'para', join: true, paraLength: 3, sentencePerLine: false } },
     chat: { name: '채팅처럼', desc: '대사도 서술도 짧게 나눠요', set: { dialogue: true, dialogueGap: 'para', join: false, paraLength: 1, sentencePerLine: false } },
-    minimal: { name: '최소한만', desc: '대사만 따로 두고 끝이에요', set: { dialogue: true, dialogueGap: 'para', join: false, paraLength: 0, sentencePerLine: false } },
+    minimal: { name: '최소한만', desc: '끊긴 글은 잇고 대사만 따로 둬요', set: { dialogue: true, dialogueGap: 'para', join: true, paraLength: 0, sentencePerLine: false } },
 };
 const styleOf = (s) => Object.keys(STYLES).find((k) => Object.entries(STYLES[k].set).every(([key, v]) => s[key] === v)) ?? null;
 
@@ -57,6 +57,10 @@ function settings() {
     const s = extensionSettings[MODULE];
     if (!Object.hasOwn(s, 'join')) s.join = false; // from before 1.4: keep what the user is used to
     s.perChar ??= {};
+    if (!s.minimalJoins) { // 1.4.1: 최소한만 also joins chopped paragraphs. Carry over those who had picked it.
+        s.minimalJoins = true;
+        for (const o of [s, ...Object.values(s.perChar)]) if (styleOf({ ...o, join: true }) === 'minimal') o.join = true;
+    }
     for (const k of Object.keys(DEFAULTS)) if (!Object.hasOwn(s, k)) s[k] = DEFAULTS[k];
     return s;
 }
